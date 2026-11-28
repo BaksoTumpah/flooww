@@ -74,8 +74,8 @@ object Prefs {
 
     fun aiTarget(c: Context): Int {
         migrateAi(c)
-        // bawaan: Google AI Mode (tidak mewajibkan login); pilihan yang sudah disimpan pengguna tidak diubah
-        return sp(c).getInt("aiTarget", 1).coerceIn(0, AI_NAMES.size - 1)
+        // bawaan: Duck.ai (lebih cepat); pilihan yang sudah disimpan pengguna tidak diubah
+        return sp(c).getInt("aiTarget", 0).coerceIn(0, AI_NAMES.size - 1)
     }
 
     /** Memilih AI di pengaturan juga membersihkan tanda "kena batas", supaya pilihan pengguna langsung dipakai. */
@@ -184,7 +184,7 @@ object Prefs {
     /** Aksi gestur bubble. Indeks 0 = tidak ada, 1 = buka menu, 2..11 = alat menu (id alat = indeks - 2). */
     val GESTURE_NAMES = listOf(
         "Tidak ada", "Buka menu", "Tanya AI", "Salin", "Terjemah", "Screenshot",
-        "Browser", "Kalkulator", "Klik", "Apps", "Catatan", "Galeri", "Matikan bubble"
+        "Browser", "Kalkulator", "Auto Clicker", "Apps", "Catatan", "Galeri", "Matikan bubble"
     )
     private val gestureKeys = listOf("gTap", "gDouble", "gLong", "gUp", "gDown", "gSide")
     private val gestureDefs = intArrayOf(1, 2, 0, 0, 0, 0)
@@ -232,7 +232,7 @@ object Prefs {
     /** Nama semua tile menu bubble, urutannya sama dengan indeks di FloatService. */
     val MENU_NAMES = listOf(
         "Tanya AI", "Salin", "Terjemah", "Screenshot", "Browser",
-        "Kalkulator", "Klik", "Apps", "Catatan", "Galeri", "Live", "OCR", "Matikan", "Kamera", "Answer"
+        "Kalkulator", "Auto Clicker", "Apps", "Catatan", "Galeri", "Live", "OCR", "Matikan", "Kamera", "Answer"
     )
 
     /** Id tile Matikan (selalu tampil). Tile baru ditambah di belakang dan disisipkan sebelum Matikan di urutan. */
@@ -241,8 +241,8 @@ object Prefs {
     /** Id semua tile yang bisa disembunyikan (semua kecuali Matikan), sesuai urutan MENU_NAMES. */
     val TILE_IDS: List<Int> get() = MENU_NAMES.indices.filter { it != OFF_ID }
 
-    /** Urutan bawaan tile di menu bubble (id tile = indeks MENU_NAMES), dari kiri atas: Tanya AI, OCR, Live, Terjemah, Salin, Browser, Kalkulator, Catatan, Galeri, Screenshot, Apps, Klik, Matikan. */
-    val MENU_DEF_ORDER = listOf(0, 11, 10, 2, 1, 4, 5, 8, 9, 3, 7, 6, 13, 14, 12)
+    /** Urutan bawaan tile di menu bubble (id tile = indeks MENU_NAMES), dari kiri atas: OCR, Tanya AI, Answer, Browser, Live, Salin, Terjemah, Kalkulator, Catatan, Screenshot, Galeri, Kamera, Apps, Auto Clicker, Matikan. */
+    val MENU_DEF_ORDER = listOf(11, 0, 14, 4, 10, 1, 2, 5, 8, 3, 9, 13, 7, 6, 12)
 
     /** Urutan tile yang dipilih pengguna. Id tidak dikenal dibuang, tile yang belum tercatat ditambahkan di akhir sesuai urutan bawaan. */
     fun menuOrder(c: Context): List<Int> {

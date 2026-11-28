@@ -25,6 +25,9 @@ class SelectView(
     private val d = resources.displayMetrics.density
     private val path = Path()
     private val dst = Rect()
+
+    /** Kotak area terpilih (piksel layar), terisi sebelum onDone dipanggil. */
+    var lastRect: Rect? = null
     private var touched = false
     private var finished = false
 
@@ -96,6 +99,7 @@ class SelectView(
         val t = ((r.top - pad) * sy).toInt().coerceIn(0, shot.height - 1)
         val rt = ((r.right + pad) * sx).toInt().coerceIn(l + 1, shot.width)
         val b = ((r.bottom + pad) * sy).toInt().coerceIn(t + 1, shot.height)
+        lastRect = Rect(l, t, rt, b)
         onDone(Bitmap.createBitmap(shot, l, t, rt - l, b - t))
     }
 }

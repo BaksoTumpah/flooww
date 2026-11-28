@@ -78,6 +78,48 @@ class ClickService : AccessibilityService() {
                 .map { it.third }.filter { seen.add(it) }.joinToString("\n")
         }
 
+        /**
+         * Semua teks node yang terlihat di jendela aktif beserta kotaknya (piksel layar), urut atas ke bawah.
+         * Teks bertingkat (beberapa baris dalam satu node) dipecah per baris dengan tinggi dibagi rata.
+         * Kolom sandi tidak dibaca. Kosong bila layanan belum aktif atau layar tidak punya teks node.
+         */
+        fun readLines(): List<Pair<android.graphics.Rect, String>> {
+            val s = instance ?: return emptyList()
+            val root = s.rootInActiveWindow ?: return emptyList()
+            val out = ArrayList<Pair<android.graphics.Rect, String>>()
+            fun walk(n: AccessibilityNodeInfo, depth: Int) {
+                if (depth > 60 || out.size >= 600 || !n.isVisibleToUser || n.isPassword) return
+                val t = (n.text ?: n.contentDescription)?.toString()?.trim()
+                if (!t.isNullOrEmpty()) {
+                    val r = android.graphics.Rect()
+                    n.getBoundsInScreen(r)
+                    if (r.width() > 0 && r.height() > 0) {
+                        val parts = t.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+                        val k = parts.size
+                        for ((i, p) in parts.withIndex()) {
+                            val top = r.top + r.height() * i / k
+                            val bot = r.top + r.height() * (i + 1) / k
+                            out.add(android.graphics.Rect(r.left, top, r.right, bot) to p)
+                        }
+                    }
+                }
+                for (i in 0 until n.childCount) {
+                    val ch = n.getChild(i) ?: continue
+                    walk(ch, depth + 1)
+                }
+            }
+            try {
+                walk(root, 0)
+            } catch (e: Exception) {
+            }
+            // teks kembar di tempat hampir sama dibuang (induk dan anak sering memuat teks yang sama)
+            val res = ArrayList<Pair<android.graphics.Rect, String>>()
+            for (p in out.sortedWith(compareBy({ it.first.top }, { it.first.left }))) {
+                if (res.none { it.second == p.second && kotlin.math.abs(it.first.top - p.first.top) < 8 }) res.add(p)
+            }
+            return res
+        }
+
         /** Tangkap layar penuh lewat aksesibilitas (Android 11+). Hasil null bila gagal atau tidak didukung. */
         fun screenshot(cb: (android.graphics.Bitmap?) -> Unit) {
             val s = instance

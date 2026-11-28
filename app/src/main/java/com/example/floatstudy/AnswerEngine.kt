@@ -105,7 +105,7 @@ class AnswerEngine(
     // jumlah dan isi balasan terakhir berformat "JAWABAN: ...", "PASANGAN: ..." atau "ISIAN: ..." di teks halaman.
     // Isi yang diawali "[" dilewati: itu contoh format dari perintah kita sendiri yang ikut tampil di halaman.
     private val REPLY_JS = "(function(){var t=document.body?document.body.innerText:'';" +
-        "var re=/(JAWABAN|PASANGAN|ISIAN)\\s*[:：]\\s*([^\\s\\[][^\\n]{0,200})/gi;var n=0,m,k='',x='';" +
+        "var re=/HASIL-(JAWABAN|PASANGAN|ISIAN)\\s*[:：]\\s*([^\\s\\[][^\\n]{0,200})/gi;var n=0,m,k='',x='';" +
         "while((m=re.exec(t))){n++;k=m[1].charAt(0).toUpperCase();x=m[2];}return {n:n,k:k,t:x};})()"
 
     private val INJECT_JS = "(function(){try{var b=window.floowwImg.get();if(!b)return 0;" +
@@ -135,14 +135,14 @@ class AnswerEngine(
     }
 
     /** Kirim gambar soal + perintah, tunggu balasan. cb dipanggil di thread utama; null bila gagal atau waktu habis. */
-    fun ask(imageB64: String, prompt: String, cb: (Reply?) -> Unit) {
+    fun ask(imageB64: String?, prompt: String, cb: (Reply?) -> Unit) {
         val w = web
         if (w == null || busy) {
             cb(null)
             return
         }
         busy = true
-        b64 = imageB64
+        b64 = imageB64 ?: ""
         val my = ++gen
         val t0 = SystemClock.elapsedRealtime()
         fun alive() = my == gen && web === w
@@ -253,7 +253,7 @@ class AnswerEngine(
                             } catch (e: Exception) {
                                 0
                             }
-                            attach(base, c0?.trim()?.toIntOrNull() ?: 0)
+                            if (imageB64 == null) send(base) else attach(base, c0?.trim()?.toIntOrNull() ?: 0)
                         }
                     }
                 } else ui.postDelayed({ ready() }, 300)

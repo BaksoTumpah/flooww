@@ -149,7 +149,7 @@ class MainActivity : Activity() {
             })
         }
         gAi.add(sec("Tujuan Tanya AI",
-            note("Bawaan: Google AI Mode. Duck.ai juga tanpa login (anonim), tapi belum teruji di HP dan punya batas pemakaian harian dari DuckDuckGo. Bila salah satu menolak karena batas habis, soal otomatis dikirim ke yang satunya dan yang habis dilewati sampai batasnya reset. Bila jendela AI masih terbuka, soal berikutnya melanjutkan chat yang sama sehingga lebih cepat."),
+            note("Bawaan: Duck.ai (lebih cepat, tanpa login, anonim) dan punya batas pemakaian harian dari DuckDuckGo. Bila salah satu menolak karena batas habis, soal otomatis dikirim ke yang satunya dan yang habis dilewati sampai batasnya reset. Bila jendela AI masih terbuka, soal berikutnya melanjutkan chat yang sama sehingga lebih cepat."),
             segmented(Prefs.AI_NAMES, { Prefs.aiTarget(this) }) { Prefs.setAiTarget(this, it) },
             note("Tanya AI mengirim gambar soal yang dilingkari."),
             spaced(promptIn)

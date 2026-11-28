@@ -29,6 +29,9 @@ interface OskTarget {
 class Osk(private val c: Context, var wm: WindowManager, var type: Int = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
     private val ui = Handler(Looper.getMainLooper())
     private val pal get() = Ui.pal(c)
+
+    /** Warna keyboard mengikuti warna tema yang dipilih (warna bubble). */
+    private fun tint(base: Int, t: Float) = Ui.mix(base, Prefs.bubbleColor(c), t)
     private var view: LinearLayout? = null
     private var target: OskTarget? = null
     private var shift = false
@@ -117,10 +120,10 @@ class Osk(private val c: Context, var wm: WindowManager, var type: Int = WindowM
         keyDefs.clear()
         active = null
         val scale = Prefs.get(c, Setting.OSK_H) / 100f
-        val keyH = (dp(56) * scale).toInt() // lebih tinggi agar setara keyboard sistem (yang punya tombol navigasi di bawahnya)
+        val keyH = (dp(48) * scale).toInt()
         val root = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
-            background = Ui.clay(c, pal.surface, dp(18), 4f)
+            background = Ui.clay(c, tint(pal.surface, 0.16f), dp(18), 4f)
             setPadding(dp(6), dp(6), dp(6), dp(10))
             alpha = Prefs.get(c, Setting.OSK_ALPHA) / 100f
             setOnTouchListener { _, ev ->
@@ -378,8 +381,8 @@ class Osk(private val c: Context, var wm: WindowManager, var type: Int = WindowM
         setTextColor(if (primary || on) 0xFFFFFFFF.toInt() else pal.on)
         val col = when {
             primary || on -> Prefs.bubbleColor(c)
-            special -> pal.field
-            else -> pal.surface
+            special -> tint(pal.field, 0.30f)
+            else -> tint(pal.surface, 0.16f)
         }
         background = Ui.clay(c, col, dp(10), 2f)
         layoutParams = LinearLayout.LayoutParams(if (h > 0 && w > 0f) 0 else LinearLayout.LayoutParams.WRAP_CONTENT, h, w).apply {

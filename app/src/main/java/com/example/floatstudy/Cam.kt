@@ -405,9 +405,7 @@ class Cam(
             m.postRotate(180f, w / 2f, h / 2f)
         }
         tex.setTransform(m)
-        // pratinjau kamera depan dicerminkan seperti bercermin
-        tex.pivotX = w / 2f
-        tex.scaleX = if (front) -1f else 1f
+        tex.scaleX = 1f // kamera depan tidak dicerminkan
     }
 
     // ---------- sesi pratinjau ----------
