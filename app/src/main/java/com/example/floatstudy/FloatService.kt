@@ -1818,13 +1818,13 @@ class FloatService : Service() {
         val minW = dp(140)
         val minH = dp(72)
         val lp = WindowManager.LayoutParams(
-            (dm.widthPixels * 0.86f).toInt(), (dm.heightPixels * 0.44f).toInt(), ovType,
+            (dm.widthPixels * 0.975f).toInt(), (dm.heightPixels * 0.65f).toInt(), ovType,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or OVERLAY_FLAGS,
             PixelFormat.TRANSLUCENT
         )
         lp.gravity = Gravity.TOP or Gravity.START
         lp.x = (dm.widthPixels - lp.width) / 2
-        lp.y = (dm.heightPixels - lp.height) / 2 // default: hampir setengah layar, tepat di tengah
+        lp.y = (dm.heightPixels * 0.1675f).toInt() // default: hampir selebar layar, 65% tinggi layar, mulai di 17% dari atas
 
         val acc = accent
         val box = object : FrameLayout(c) {
@@ -2005,6 +2005,9 @@ class FloatService : Service() {
     private var ansLastLabel: String? = null
 
     private val ANS_OPT_RE = Regex("^\\s*[\\(\\[]?([A-Ea-e])\\s*[\\.\\)\\]:]\\s*(.*)$")
+    private val ANS_PROMPT_SHORT = "Ini soal jawaban singkat (isian, tanpa pilihan). Balas SATU baris saja, tanpa penjelasan, dengan format persis: " +
+        "HASIL-ISIAN: [jawaban singkat saja]"
+
     private val ANS_PROMPT = "Ini soal. Tentukan jenisnya lalu balas SATU baris saja, tanpa penjelasan, sesuai jenis:\n" +
         "- pilihan ganda (satu jawaban): HASIL-JAWABAN: [huruf]. [isi pilihan singkat]\n" +
         "- soal yang meminta memilih BEBERAPA jawaban atau pernyataan yang benar: HASIL-JAWABAN: [huruf], [huruf] (hanya huruf yang benar)\n" +
@@ -2249,7 +2252,7 @@ class FloatService : Service() {
         val nl = ClickService.readLines()
         val opts = ansFindOptions(nl)
         val total = nl.sumOf { it.second.length }
-        val okText = total >= 30 && opts.all { it.text.isNotBlank() } && (!needOpts || opts.size >= 2)
+        val okText = total >= 30 && (!needOpts || opts.size >= 2)
         if (okText) {
             if (!withShot) {
                 cb(AnsSrc(nl, rw, rh, true), null)
@@ -2317,22 +2320,34 @@ class FloatService : Service() {
     private var ansQ: String = ""
     private var ansScanSeq = 0
 
+    /** Gambar untuk AI Answer: sisi terpanjang 1000 px, kualitas 70, supaya unggah cepat tapi rumus masih terbaca. */
+    private fun ansJpeg(src: Bitmap): String {
+        val scale = minOf(1f, 1000f / maxOf(src.width, src.height))
+        val bmp = if (scale < 1f) Bitmap.createScaledBitmap(src, (src.width * scale).toInt(), (src.height * scale).toInt(), true) else src
+        val bos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 70, bos)
+        return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+    }
+
     private fun ansAsk(src: AnsSrc, bmp: Bitmap?, gen: Int) {
         ansSetStatus("Bertanya ke AI…")
         if (src.fromText) {
-            // teks layar dikirim bersama gambarnya
+            // teks layar dikirim bersama gambar kecil (cepat diunggah)
             val q = src.lines.joinToString("\n") { it.second }.take(4000)
-            val prompt = ANS_PROMPT + "\n\nTeks layar (mungkin memuat teks menu, dan rumus atau simbol bisa kurang; utamakan gambar):\n" + q
+            // ada soal tapi tidak ada pilihan A, B, ... berarti jawaban singkat: AI hanya diminta satu jawaban singkat
+            val hasOpts = ansFindOptions(src.lines).size >= 2
+            val head = if (hasOpts) ANS_PROMPT else ANS_PROMPT_SHORT
+            val prompt = head + "\n\nTeks layar (mungkin memuat teks menu; rumus dan simbol bisa kurang di teks, utamakan gambar):\n" + q
             if (bmp != null) {
                 Thread {
-                    val b64 = Base64.encodeToString(toJpegBytes(bmp), Base64.NO_WRAP)
+                    val b64 = ansJpeg(bmp)
                     ui.post { ansSend(b64, prompt, src, gen) }
                 }.start()
             } else ansSend(null, prompt, src, gen)
         } else if (bmp != null) {
             Thread {
                 val b64 = Base64.encodeToString(toJpegBytes(bmp), Base64.NO_WRAP)
-                ui.post { ansSend(b64, ANS_PROMPT, src, gen) }
+                ui.post { ansSend(b64, if (ansFindOptions(src.lines).size >= 2) ANS_PROMPT else ANS_PROMPT_SHORT, src, gen) }
             }.start()
         } else ansFinish("Gagal membaca layar")
     }
@@ -2365,15 +2380,15 @@ class FloatService : Service() {
             'P' -> {
                 val pairs = Regex("([0-9A-Za-z]{1,2})\\s*[-–:=>]+\\s*([A-Za-z0-9]{1,2})").findAll(rep.text)
                     .joinToString(", ") { it.groupValues[1] + "-" + it.groupValues[2].uppercase() }
-                items.add(null to "Pasangan: " + pairs.ifBlank { rep.text.take(120) })
+                items.add(null to "Pasangan: " + pairs.ifBlank { rep.text.take(600) })
             }
-            'I' -> items.add(null to "Jawaban: " + rep.text.take(160))
+            'I' -> items.add(null to "Jawaban: " + rep.text.take(600))
             else -> {
                 val (letters, rest) = ansLetters(rep.text)
                 // balasan yang menyebut hampir semua pilihan dianggap tidak bisa dipercaya: cukup tulisan
                 val tooMany = letters.size >= 3 && letters.size >= opts.size
                 if (letters.isEmpty() || tooMany) {
-                    items.add(null to "Jawaban: " + rep.text.take(160))
+                    items.add(null to "Jawaban: " + rep.text.take(600))
                 } else {
                     val single = letters.size == 1
                     if (initial) {
@@ -2393,7 +2408,7 @@ class FloatService : Service() {
                             missing.add(ch)
                             continue
                         }
-                        val body = (if (single) rest.ifBlank { opts[k].text } else "").take(60)
+                        val body = (if (single) rest.ifBlank { opts[k].text } else "").take(300)
                         val label = if (single) "Jawaban: $ch" + (if (body.isNotBlank()) ". $body" else "") else "✓ $ch"
                         items.add(ansOptBox(lines, opts, k, bw, bh) to label)
                     }
@@ -2494,21 +2509,23 @@ class FloatService : Service() {
         val green = 0xFF22C55E.toInt()
         val labelH = dp(30)
         val root = FrameLayout(c)
-        fun labelView(t: String, lines: Int) = TextView(c).apply {
+        // label membesar mengikuti panjang jawaban (beberapa baris), tidak dipotong
+        fun labelView(t: String, maxW: Int) = TextView(c).apply {
             text = t
             textSize = 13f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-            maxLines = lines
+            maxLines = 14
             ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = maxW
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             background = GradientDrawable().apply {
                 setColor(green)
                 cornerRadius = dp(8).toFloat()
             }
         }
-        var topY = dp(70)
+        val column = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
         for ((rect, text) in items) {
             if (rect != null) {
                 val frame = View(c).apply {
@@ -2522,20 +2539,23 @@ class FloatService : Service() {
                     leftMargin = rect.left
                     topMargin = rect.top
                 })
-                val lv = labelView(text, 1)
-                root.addView(lv, FrameLayout.LayoutParams(WRAP, labelH).apply {
+                // label tepat di atas kotak, tumbuh ke atas bila teksnya panjang
+                val lv = labelView(text, (rw - rect.left - dp(8)).coerceAtLeast(dp(140)))
+                root.addView(lv, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.START).apply {
                     leftMargin = rect.left
-                    topMargin = (rect.top - labelH).coerceAtLeast(0)
+                    bottomMargin = (rh - rect.top).coerceAtLeast(0)
                 })
                 ansMovers.add(frame)
                 ansMovers.add(lv)
             } else {
-                root.addView(labelView(text, 4), FrameLayout.LayoutParams(dm.widthPixels - dp(24), WRAP).apply {
-                    leftMargin = dp(12)
-                    topMargin = topY
-                })
-                topY += dp(44)
+                column.addView(labelView(text, rw - dp(24)), LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(6) })
             }
+        }
+        if (column.childCount > 0) {
+            root.addView(column, FrameLayout.LayoutParams(WRAP, WRAP).apply {
+                leftMargin = dp(12)
+                topMargin = dp(70)
+            })
         }
         val lp = WindowManager.LayoutParams(
             rw, rh, ovType,
@@ -2993,8 +3013,9 @@ class FloatService : Service() {
             "if(t){t.files=dt.files;t.dispatchEvent(new Event('input',{bubbles:true}));t.dispatchEvent(new Event('change',{bubbles:true}));return 2;}" +
             // 2) tempel + jatuhkan berkas ke kolom pesan
             "var ok=function(x){return x&&(x.isContentEditable||x.tagName=='TEXTAREA'||(x.getAttribute&&x.getAttribute('role')=='textbox'));};" +
+            AI_PICK_JS +
             "var e=document.activeElement;" +
-            "if(!ok(e))e=document.querySelector('rich-textarea [contenteditable],div.ql-editor,textarea,[contenteditable],[role=textbox]');" +
+            "if(!ok(e))e=pick();" +
             "if(e){e.focus();" +
             "e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));" +
             "['dragenter','dragover','drop'].forEach(function(n){e.dispatchEvent(new DragEvent(n,{dataTransfer:dt,bubbles:true,cancelable:true}));});" +
@@ -3104,16 +3125,27 @@ class FloatService : Service() {
     }
 
     /** Isi perintah ke kolom pesan lalu kirim begitu tombol kirim aktif (dicek tiap 0,25 detik). */
+    /**
+     * Kolom pesan yang benar: yang terlihat dan paling bawah. Di halaman hasil Google AI Mode ada beberapa kolom
+     * (kolom cari di atas, kolom pertanyaan lanjutan di bawah); kolom pertama di dokumen bukan kolom chat.
+     */
+    private val AI_PICK_JS = "var pick=function(){var all=document.querySelectorAll('rich-textarea [contenteditable],div.ql-editor,#prompt-textarea,textarea,[contenteditable=true],[role=textbox]');" +
+        "var e=null,best=-1e9;for(var i=0;i<all.length;i++){var x=all[i];var r=x.getBoundingClientRect();if(r.width<20||r.height<8)continue;" +
+        "var st=getComputedStyle(x);if(st.visibility=='hidden'||st.display=='none')continue;if(r.bottom>best){best=r.bottom;e=x;}}" +
+        "return e||document.querySelector('rich-textarea [contenteditable],div.ql-editor,#prompt-textarea,textarea,[contenteditable=true],[role=textbox]');};" +
+        "var SEL='button[data-testid=send-button],button[aria-label*=Send],button[aria-label*=Kirim],button[aria-label*=send],button[aria-label*=Submit],button[aria-label*=submit],button.send-button';" +
+        "var near=function(e){var p=e;for(var i=0;i<8&&p;i++){var b=p.querySelector&&p.querySelector(SEL);if(b)return b;p=p.parentElement;}return document.querySelector(SEL);};"
+
     private fun fillAndSend() {
         val p = pendingPrompt ?: return
         pendingPrompt = null
         val q = org.json.JSONObject.quote(p.take(3000))
         web?.evaluateJavascript(
-            "(function(){var e=document.querySelector('rich-textarea [contenteditable],div.ql-editor,#prompt-textarea,textarea,[contenteditable=true],[role=textbox]');" +
+            "(function(){" + AI_PICK_JS + "var e=pick();" +
                 "if(!e)return 0;e.focus();var t=$q;" +
                 "if(e.tagName=='TEXTAREA'){var d=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value');d.set.call(e,t);e.dispatchEvent(new Event('input',{bubbles:true}));}" +
                 "else{document.execCommand('selectAll',false,null);if(!document.execCommand('insertText',false,t)){e.textContent=t;e.dispatchEvent(new Event('input',{bubbles:true}));}}" +
-                "var n=0;var iv=setInterval(function(){n++;var b=document.querySelector('button[data-testid=send-button],button[aria-label*=Send],button[aria-label*=Kirim],button[aria-label*=send],button[aria-label*=Submit],button[aria-label*=submit],button.send-button');" +
+                "var n=0;var iv=setInterval(function(){n++;var b=near(e);" +
                 "if(!b){var f=e.closest&&e.closest('form');if(f)b=f.querySelector('button[type=submit]');}" +
                 "if(b&&!b.disabled&&b.getAttribute('aria-disabled')!='true'){clearInterval(iv);b.click();}" +
                 // tidak ada tombol kirim sama sekali: tekan Enter di kolom pesan sekali

@@ -121,13 +121,21 @@ class AnswerEngine(
         "['dragenter','dragover','drop'].forEach(function(n){e.dispatchEvent(new DragEvent(n,{dataTransfer:dt,bubbles:true,cancelable:true}));});return 1;}" +
         "return 0;}catch(x){return 0;}})()"
 
+    // kolom pesan yang terlihat dan paling bawah, tombol kirim terdekat (halaman hasil Google punya beberapa kolom)
+    private val PICK_JS = "var pick=function(){var all=document.querySelectorAll('rich-textarea [contenteditable],div.ql-editor,#prompt-textarea,textarea,[contenteditable=true],[role=textbox]');" +
+        "var e=null,best=-1e9;for(var i=0;i<all.length;i++){var x=all[i];var r=x.getBoundingClientRect();if(r.width<20||r.height<8)continue;" +
+        "var st=getComputedStyle(x);if(st.visibility=='hidden'||st.display=='none')continue;if(r.bottom>best){best=r.bottom;e=x;}}" +
+        "return e||document.querySelector('rich-textarea [contenteditable],div.ql-editor,#prompt-textarea,textarea,[contenteditable=true],[role=textbox]');};" +
+        "var SEL='button[data-testid=send-button],button[aria-label*=Send],button[aria-label*=Kirim],button[aria-label*=send],button[aria-label*=Submit],button[aria-label*=submit],button.send-button';" +
+        "var near=function(e){var p=e;for(var i=0;i<8&&p;i++){var b=p.querySelector&&p.querySelector(SEL);if(b)return b;p=p.parentElement;}return document.querySelector(SEL);};"
+
     private fun fillJs(prompt: String): String {
         val q = org.json.JSONObject.quote(prompt)
-        return "(function(){var e=document.querySelector('rich-textarea [contenteditable],div.ql-editor,#prompt-textarea,textarea,[contenteditable=true],[role=textbox]');" +
+        return "(function(){" + PICK_JS + "var e=pick();" +
             "if(!e)return 0;e.focus();var t=$q;" +
             "if(e.tagName=='TEXTAREA'){var d=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value');d.set.call(e,t);e.dispatchEvent(new Event('input',{bubbles:true}));}" +
             "else{document.execCommand('selectAll',false,null);if(!document.execCommand('insertText',false,t)){e.textContent=t;e.dispatchEvent(new Event('input',{bubbles:true}));}}" +
-            "var n=0;var iv=setInterval(function(){n++;var b=document.querySelector('button[data-testid=send-button],button[aria-label*=Send],button[aria-label*=Kirim],button[aria-label*=send],button[aria-label*=Submit],button[aria-label*=submit],button.send-button');" +
+            "var n=0;var iv=setInterval(function(){n++;var b=near(e);" +
             "if(!b){var f=e.closest&&e.closest('form');if(f)b=f.querySelector('button[type=submit]');}" +
             "if(b&&!b.disabled&&b.getAttribute('aria-disabled')!='true'){clearInterval(iv);b.click();}" +
             "else if(!b&&n==25){['keydown','keypress','keyup'].forEach(function(k){e.dispatchEvent(new KeyboardEvent(k,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));});}" +
@@ -213,7 +221,7 @@ class AnswerEngine(
                         if (!alive()) return
                         w.evaluateJavascript("(function(b){return ($COUNT_JS)>b?1:0;})($imgBase)") { v ->
                             if (!alive()) return@evaluateJavascript
-                            waited += 100
+                            waited += 60
                             when {
                                 v?.trim() == "1" -> send(base)
                                 waited >= 3000 && tries < 2 -> {
@@ -221,7 +229,7 @@ class AnswerEngine(
                                     inject()
                                 }
                                 waited >= 6000 -> send(base)
-                                else -> ui.postDelayed({ check() }, 100)
+                                else -> ui.postDelayed({ check() }, 60)
                             }
                         }
                     }
@@ -256,7 +264,7 @@ class AnswerEngine(
                             if (imageB64 == null) send(base) else attach(base, c0?.trim()?.toIntOrNull() ?: 0)
                         }
                     }
-                } else ui.postDelayed({ ready() }, 300)
+                } else ui.postDelayed({ ready() }, 150)
             }
         }
         ready()
