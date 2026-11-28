@@ -1985,6 +1985,9 @@ class FloatService : Service() {
 
     // ---------- Answer: baca soal di layar, tanya AI di latar belakang, tandai jawaban dengan kotak hijau ----------
 
+    /** Answer selalu memakai Duck.ai (indeks 0), apa pun pilihan AI di pengaturan Tanya AI. */
+    private val ANS_AI = 0
+
     private class AnsOpt(val letter: Char, val idx: Int, val text: String)
 
     private var ansPill: LinearLayout? = null
@@ -2107,7 +2110,7 @@ class FloatService : Service() {
         ansDrag(close) { closeAnswer() }
         ansDrag(status) { }
         // AI tersembunyi mulai dimuat sekarang, selagi tombol diatur, supaya Start pertama tidak menunggu lama
-        if (ansEngine == null) ansEngine = AnswerEngine(c, ui, wm, ovType).also { it.start(effectiveAi(Prefs.aiTarget(c))) }
+        if (ansEngine == null) ansEngine = AnswerEngine(c, ui, wm, ovType).also { it.start(ANS_AI) }
         toast("Answer siap. Tekan Start.")
     }
 
@@ -2172,7 +2175,7 @@ class FloatService : Service() {
             // AI tersembunyi dimuat sekali dan dipakai terus (chat dilanjutkan) sampai tombol ✕ ditekan
             eng = AnswerEngine(c, ui, wm, ovType)
             ansEngine = eng
-            eng.start(effectiveAi(Prefs.aiTarget(c)))
+            eng.start(ANS_AI)
         }
         ansSetStatus("Membaca layar…")
         // kotak jawaban lama sudah dilepas: beri jeda singkat supaya tidak ikut tertangkap
@@ -2206,7 +2209,7 @@ class FloatService : Service() {
         // permintaan AI yang sedang jalan dihentikan dengan membuang WebView; dibuat lagi saat Start berikutnya
         ansEngine?.stop()
         // langsung siapkan AI baru di latar belakang untuk Start berikutnya
-        ansEngine = AnswerEngine(c, ui, wm, ovType).also { it.start(effectiveAi(Prefs.aiTarget(c))) }
+        ansEngine = AnswerEngine(c, ui, wm, ovType).also { it.start(ANS_AI) }
         ansFinish("Dibatalkan")
     }
 
@@ -4305,9 +4308,9 @@ class FloatService : Service() {
         col.addView(setSlider("Zoom halaman web", Setting.WEB_ZOOM, "%"))
 
         // ---- AI ----
-        col.addView(head("Tujuan Tanya AI"))
+        col.addView(head("Tujuan Tanya AI dan OCR"))
         col.addView(chips(Prefs.AI_NAMES, 2, { setOf(Prefs.aiTarget(c)) }) { Prefs.setAiTarget(c, it) })
-        col.addView(note("Bawaan: Duck.ai (lebih cepat, tanpa login, punya batas harian). Bila salah satu menolak (batas habis), soal otomatis dikirim ke yang satunya."))
+        col.addView(note("Bawaan: Duck.ai (lebih cepat, tanpa login, punya batas harian). Bila salah satu menolak (batas habis), soal otomatis dikirim ke yang satunya. Pilihan ini hanya untuk Tanya AI dan OCR; Answer selalu memakai Duck.ai."))
 
         // ---- terjemah ----
         col.addView(head("Live Translate: dari bahasa"))

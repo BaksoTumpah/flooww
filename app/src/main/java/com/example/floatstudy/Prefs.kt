@@ -246,6 +246,8 @@ object Prefs {
 
     /** Urutan tile yang dipilih pengguna. Id tidak dikenal dibuang, tile yang belum tercatat ditambahkan di akhir sesuai urutan bawaan. */
     fun menuOrder(c: Context): List<Int> {
+        // urutan bawaan baru: urutan tersimpan lama dihapus sekali supaya susunan baru langsung dipakai
+        if (!sp(c).getBoolean("menuOrderV35", false)) sp(c).edit().remove("menuOrder").putBoolean("menuOrderV35", true).apply()
         val saved = (sp(c).getString("menuOrder", "") ?: "").split(',').mapNotNull { it.toIntOrNull() }
             .filter { it in MENU_NAMES.indices }.distinct()
         val missing = MENU_DEF_ORDER.filter { it !in saved }
