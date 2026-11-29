@@ -2927,13 +2927,14 @@ class FloatService : Service() {
     // ---------- Tanya AI lewat browser mengambang ----------
 
     // Duck.ai: tanpa login (anonim). Alamat pertanyaan belum terbukti, jadi pertanyaan diisi lewat halaman (null = tanpa ?q=).
-    private val AI_WEB = listOf("https://duck.ai/", "https://www.google.com/search?udm=50")
-    private val AI_WEB_Q = listOf<String?>(null, "https://www.google.com/search?udm=50&q=")
+    private val AI_WEB = listOf("https://duck.ai/", "https://www.google.com/search?udm=50", "https://getaskai.com/")
+    private val AI_WEB_Q = listOf<String?>(null, "https://www.google.com/search?udm=50&q=", null)
 
     /** Halaman web saat ini masih situs AI yang dipilih: sesi chat dilanjutkan, tidak dimuat ulang. */
     private fun onAiSite(target: Int): Boolean {
         val w = web ?: return false
         val u = w.url ?: return false
+        if (target == 2) return u.startsWith("https://getaskai.com")
         return if (target == 0) u.startsWith("https://duck.ai/") || (u.contains("duckduckgo.com") && u.contains("ia=chat"))
         else u.startsWith("https://www.google.com/search") && u.contains("udm=50")
     }
@@ -3049,12 +3050,12 @@ class FloatService : Service() {
         ui.postDelayed({
             if (gen != aiWatchGen) return@postDelayed
             val w = web ?: return@postDelayed
-            w.evaluateJavascript(if (target == 0) AI_LIMIT_JS else AI_SORRY_JS) { r ->
+            w.evaluateJavascript(if (target == 1) AI_SORRY_JS else AI_LIMIT_JS) { r ->
                 if (gen != aiWatchGen) return@evaluateJavascript
                 if (r?.trim() == "1") {
-                    val other = 1 - target
+                    val other = fallbackAi(target)
                     // Duck.ai: batas harian direset tengah malam UTC. Google: verifikasi sementara, dicoba lagi setengah jam kemudian.
-                    Prefs.setAiBlocked(c, target, if (target == 0) Prefs.untilUtcMidnight() else System.currentTimeMillis() + 1_800_000L)
+                    Prefs.setAiBlocked(c, target, if (target != 1) Prefs.untilUtcMidnight() else System.currentTimeMillis() + 1_800_000L)
                     Diag.add(c, "${Prefs.AI_NAMES[target]} menolak (batas/verifikasi), diblokir sementara")
                     if (!Prefs.aiBlocked(c, other)) {
                         toast("${Prefs.AI_NAMES[target]} tidak bisa dipakai (batas habis), pindah ke ${Prefs.AI_NAMES[other]}…")
@@ -3069,9 +3070,12 @@ class FloatService : Service() {
         }, if (n == 0) 2500L else 1000L)
     }
 
+    /** AI cadangan bila yang dipilih kena batas: Duck.ai, atau Google AI Mode bila yang kena batas Duck.ai. */
+    private fun fallbackAi(t: Int) = if (t == 0) 1 else 0
+
     /** AI yang dipakai: pilihan pengguna, kecuali batasnya habis hari ini dan AI satunya masih bisa. */
     private fun effectiveAi(chosen: Int): Int {
-        val other = 1 - chosen
+        val other = fallbackAi(chosen)
         return if (Prefs.aiBlocked(c, chosen) && !Prefs.aiBlocked(c, other)) other else chosen
     }
 
@@ -4582,7 +4586,7 @@ class FloatService : Service() {
         // ---- AI ----
         col.addView(head("Tujuan Tanya AI dan OCR"))
         col.addView(chips(Prefs.AI_NAMES, 2, { setOf(Prefs.aiTarget(c)) }) { Prefs.setAiTarget(c, it) })
-        col.addView(note("Bawaan: Duck.ai (lebih cepat, tanpa login, punya batas harian). Bila salah satu menolak (batas habis), soal otomatis dikirim ke yang satunya. Pilihan ini hanya untuk Tanya AI dan OCR; Answer selalu memakai Duck.ai."))
+        col.addView(note("Bawaan: Duck.ai (lebih cepat, tanpa login, punya batas harian). GetAskAI: tanpa login, baru dicoba, bisa ada iklan. Bila pilihan Anda menolak (batas habis), soal otomatis dikirim ke Duck.ai (atau Google AI Mode bila yang menolak Duck.ai). Pilihan ini hanya untuk Tanya AI dan OCR; Answer selalu memakai Duck.ai."))
 
         col.addView(head("Hemat kuota foto"))
         col.addView(chips(listOf("Teks + foto", "Teks saja (hemat)"), 2, { setOf(if (Prefs.dataSaver(c)) 1 else 0) }) { Prefs.setDataSaver(c, it == 1) })

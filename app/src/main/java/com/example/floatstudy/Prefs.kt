@@ -36,7 +36,7 @@ object Prefs {
     )
     /** Kode bahasa ML Kit untuk LANGS, urutannya sama. */
     val LANG_CODES = listOf("id", "en", "ar", "ja", "zh", "ko", "de", "fr", "es")
-    val AI_NAMES = listOf("Duck.ai", "Google AI Mode")
+    val AI_NAMES = listOf("Duck.ai", "Google AI Mode", "GetAskAI")
     val LANGS = listOf(
         "Indonesia", "Inggris", "Arab", "Jepang", "Mandarin",
         "Korea", "Jerman", "Prancis", "Spanyol"
@@ -112,7 +112,7 @@ object Prefs {
 
     /** Memilih AI di pengaturan juga membersihkan tanda "kena batas", supaya pilihan pengguna langsung dipakai. */
     fun setAiTarget(c: Context, i: Int) {
-        sp(c).edit().putInt("aiTarget", i).remove("aiBlock0").remove("aiBlock1").apply()
+        sp(c).edit().putInt("aiTarget", i).remove("aiBlock0").remove("aiBlock1").remove("aiBlock2").apply()
     }
 
     /** Nama pengguna untuk sapaan. Nanti diisi dari data pembeli (aplikasi admin). */
