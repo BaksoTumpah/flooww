@@ -8,7 +8,7 @@ enum class Setting(val key: String, val def: Int, val min: Int, val max: Int) {
     BUBBLE_SIZE("bubbleSize", 55, 32, 96),     // dp
     BUBBLE_ALPHA("bubbleAlpha", 29, 20, 100),  // persen
     MENU_SIZE("menuSize", 60, 40, 140),       // persen
-    MENU_ALPHA("menuAlpha", 80, 40, 100),     // persen
+    MENU_ALPHA("menuAlpha", 85, 40, 100),     // persen
     WIN_W("winW", 300, 220, 480),              // dp, jendela alat
     WIN_H("winH", 360, 240, 640),              // dp
     WIN_ALPHA("winAlpha", 100, 40, 100),       // persen

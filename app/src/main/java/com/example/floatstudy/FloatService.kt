@@ -1794,8 +1794,15 @@ class FloatService : Service() {
         val ctl = readCtl ?: return
         val cl = readCtlLp ?: return
         val w = if (ctl.width > 0) ctl.width else dp(124)
+        val h = if (ctl.height > 0) ctl.height else dp(26)
+        val (_, sh) = realSize()
         cl.x = (lp.x + lp.width - w - dp(4)).coerceAtLeast(0)
-        cl.y = lp.y + dp(4)
+        // tombol di luar kotak (di atas, atau di bawah bila tak muat) supaya sudut kotak bebas untuk ditarik
+        cl.y = when {
+            lp.y - h - dp(4) >= 0 -> lp.y - h - dp(4)
+            lp.y + lp.height + dp(4) + h <= sh -> lp.y + lp.height + dp(4)
+            else -> lp.y + dp(4)
+        }
         try {
             wm.updateViewLayout(ctl, cl)
         } catch (e: Exception) {
@@ -1825,6 +1832,15 @@ class FloatService : Service() {
         lp.gravity = Gravity.TOP or Gravity.START
         lp.x = (dm.widthPixels - lp.width) / 2
         lp.y = (dm.heightPixels * 0.1675f).toInt() // default: hampir selebar layar, 65% tinggi layar, mulai di 17% dari atas
+        // pakai posisi dan ukuran terakhir bila masih muat di layar
+        Prefs.readBoxRect(c)?.let { s ->
+            val w = s[2].coerceIn(minW, dm.widthPixels)
+            val h = s[3].coerceIn(minH, dm.heightPixels)
+            lp.width = w
+            lp.height = h
+            lp.x = s[0].coerceIn(0, dm.widthPixels - w)
+            lp.y = s[1].coerceIn(0, dm.heightPixels - h)
+        }
 
         val acc = accent
         val box = object : FrameLayout(c) {
@@ -1835,11 +1851,33 @@ class FloatService : Service() {
             private var sy = 0
             private var sw = 0
             private var sh = 0
+            private val hp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+            init {
+                setWillNotDraw(false)
+            }
+
+            // pegangan tarik: garis di tengah tiap tepi dan titik di sudut
+            override fun onDraw(cv: android.graphics.Canvas) {
+                super.onDraw(cv)
+                hp.color = acc
+                val w = width.toFloat()
+                val h = height.toFloat()
+                val t = dp(4).toFloat()
+                val lw = dp(34).toFloat()
+                val inset = dp(3).toFloat()
+                cv.drawRoundRect(w / 2 - lw, inset, w / 2 + lw, inset + t, t, t, hp)
+                cv.drawRoundRect(w / 2 - lw, h - inset - t, w / 2 + lw, h - inset, t, t, hp)
+                cv.drawRoundRect(inset, h / 2 - lw, inset + t, h / 2 + lw, t, t, hp)
+                cv.drawRoundRect(w - inset - t, h / 2 - lw, w - inset, h / 2 + lw, t, t, hp)
+                val r = dp(6).toFloat()
+                for (px in listOf(inset + r, w - inset - r)) for (py in listOf(inset + r, h - inset - r)) cv.drawCircle(px, py, r, hp)
+            }
 
             override fun onTouchEvent(e: MotionEvent): Boolean {
                 // pita tepi lebar (mudah ditarik); di tengah kotak baru memindah
-                val bandX = minOf(dp(34), width / 3)
-                val bandY = minOf(dp(34), height / 3)
+                val bandX = minOf(dp(48), width / 3)
+                val bandY = minOf(dp(48), height / 3)
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         dx = e.rawX
@@ -2165,6 +2203,7 @@ class FloatService : Service() {
         val g = ++ansGen
         hideAnsBox()
         ansReply = null
+        ansMulti = null
         ui.removeCallbacks(ansRescanRun)
         ansStartChip?.let {
             it.text = "■ Batal"
@@ -2215,6 +2254,7 @@ class FloatService : Service() {
 
     private fun ansStop() {
         ansReply = null
+        ansMulti = null
         ui.removeCallbacks(ansRescanRun)
         ansGen++
         ansEngine?.stop()
@@ -2277,16 +2317,108 @@ class FloatService : Service() {
         }, if (hid) 80L else 0L)
     }
 
-    private fun ansFindOptions(lines: List<Pair<Rect, String>>): List<AnsOpt> {
+    private fun ansFindOptions(lines: List<Pair<Rect, String>>, from: Int = 0, to: Int = lines.size): List<AnsOpt> {
         val seen = HashSet<Char>()
         val out = ArrayList<AnsOpt>()
-        for ((i, l) in lines.withIndex()) {
+        for (i in from until minOf(to, lines.size)) {
+            val l = lines[i]
             val m = ANS_OPT_RE.find(l.second) ?: continue
             val ch = m.groupValues[1].uppercase()[0]
             if (!seen.add(ch)) continue
             out.add(AnsOpt(ch, i, m.groupValues[2].trim()))
         }
         return out
+    }
+
+    // ---- beberapa soal bernomor sekaligus di layar
+    private val ANS_QNO_RE = Regex("^\\s*(\\d{1,3})\\s*[\\.\\)]\\s*\\S")
+
+    private class AnsQ(val no: Int, val idx: Int, val opts: List<AnsOpt>)
+
+    private class AnsAns(val no: Int, val chosen: List<Pair<Char, String>>, val fp: String, val label: String, val multi: Boolean)
+
+    private var ansMulti: List<AnswerEngine.Reply>? = null
+    private var ansAnsList: List<AnsAns> = emptyList()
+
+    private val ANS_MULTI_PROMPT = "Ada beberapa soal bernomor di layar. Jawab SEMUA soal yang terlihat, satu baris per soal, tanpa penjelasan dan tanpa baris lain. " +
+        "Format persis tiap baris: HASIL-[nomor]: [jawaban]\n" +
+        "- pilihan ganda: huruf saja\n" +
+        "- memilih beberapa jawaban yang benar: huruf dipisah koma (hanya yang benar)\n" +
+        "- benar/salah per pernyataan: a-B; b-S; c-B (B = Benar, S = Salah)\n" +
+        "- menjodohkan: 1-B; 2-A\n" +
+        "- isian atau jawaban singkat: jawaban singkat saja"
+
+    private fun ansFindQuestions(lines: List<Pair<Rect, String>>): List<AnsQ> {
+        val starts = ArrayList<Pair<Int, Int>>()
+        val seen = HashSet<Int>()
+        for ((i, l) in lines.withIndex()) {
+            val m = ANS_QNO_RE.find(l.second) ?: continue
+            val n = m.groupValues[1].toIntOrNull() ?: continue
+            if (seen.add(n)) starts.add(n to i)
+        }
+        return starts.mapIndexed { k, (n, i) ->
+            val end = if (k + 1 < starts.size) starts[k + 1].second else lines.size
+            AnsQ(n, i, ansFindOptions(lines, i + 1, end))
+        }
+    }
+
+    /** Sidik soal bernomor: baris soal sampai sebelum pilihan pertama (maks 3 baris). */
+    private fun ansStem(lines: List<Pair<Rect, String>>, q: AnsQ): String {
+        val stop = q.opts.minOfOrNull { it.idx } ?: minOf(lines.size, q.idx + 3)
+        return lines.subList(q.idx, maxOf(q.idx + 1, minOf(stop, q.idx + 3))).joinToString(" ") { it.second }.take(100)
+    }
+
+    private fun ansRenderMulti(reps: List<AnswerEngine.Reply>, lines: List<Pair<Rect, String>>, bw: Int, bh: Int, initial: Boolean) {
+        val qs = ansFindQuestions(lines)
+        if (initial) {
+            val list = ArrayList<AnsAns>()
+            for (r in reps) {
+                val no = r.no.toIntOrNull() ?: continue
+                val q = qs.firstOrNull { it.no == no }
+                val letters = ansLetters(r.text).first
+                val ok = q != null && letters.isNotEmpty() && q.opts.size >= 2 && !(letters.size >= 3 && letters.size >= q.opts.size)
+                val stem = if (q != null) ansStem(lines, q) else ""
+                if (ok) {
+                    list.add(AnsAns(no, letters.map { ch -> ch to (q!!.opts.firstOrNull { it.letter == ch }?.text ?: "") }, stem, letters.joinToString(", "), letters.size > 1))
+                } else list.add(AnsAns(no, emptyList(), stem, r.text.take(300), false))
+            }
+            ansAnsList = list
+        }
+        val items = ArrayList<Pair<Rect?, String>>()
+        for (a in ansAnsList) {
+            val qi = qs.indexOfFirst { it.no == a.no }
+            if (qi < 0) {
+                if (initial) items.add(null to "${a.no}. ${a.label}")
+                continue
+            }
+            val q = qs[qi]
+            if (!initial && a.fp.isNotEmpty()) {
+                val now = ansStem(lines, q)
+                if (now.isNotEmpty() && !ansSame(a.fp, now)) continue
+            }
+            if (a.chosen.isEmpty()) {
+                items.add(null to "${a.no}. ${a.label}")
+                continue
+            }
+            val limit = if (qi + 1 < qs.size) lines[qs[qi + 1].idx].first.top - dp(4).toFloat() else Float.MAX_VALUE
+            var found = false
+            for ((ch, stored) in a.chosen) {
+                val k = q.opts.indexOfFirst { it.letter == ch && (stored.isBlank() || ansSame(it.text, stored)) }
+                if (k < 0) continue
+                found = true
+                val label = if (a.multi) "${a.no}. ✓ $ch" else "${a.no}. $ch" + (if (stored.isNotBlank()) ". " + stored.take(40) else "")
+                items.add(ansOptBox(lines, q.opts, k, bw, bh, limit) to label)
+            }
+            if (!found && initial) items.add(null to "${a.no}. ${a.label}")
+        }
+        if (items.isEmpty()) {
+            if (!initial) {
+                hideAnsBox()
+                return
+            }
+            items.add(null to "Jawaban tidak ada di layar ini")
+        }
+        showAnsBoxes(items)
     }
 
     /** Huruf jawaban di awal balasan AI ("B", "A, C", "A dan C"), sisanya isi pilihan. */
@@ -2334,39 +2466,49 @@ class FloatService : Service() {
 
     private fun ansAsk(src: AnsSrc, bmp: Bitmap?, gen: Int) {
         ansSetStatus("Bertanya ke AI…")
+        val multi = ansFindQuestions(src.lines).size >= 2
         if (src.fromText) {
             // teks layar dikirim bersama gambar kecil (cepat diunggah)
             val q = src.lines.joinToString("\n") { it.second }.take(4000)
             // ada soal tapi tidak ada pilihan A, B, ... berarti jawaban singkat: AI hanya diminta satu jawaban singkat
             val hasOpts = ansFindOptions(src.lines).size >= 2
-            val head = if (hasOpts) ANS_PROMPT else ANS_PROMPT_SHORT
+            val head = if (multi) ANS_MULTI_PROMPT else if (hasOpts) ANS_PROMPT else ANS_PROMPT_SHORT
             val prompt = head + "\n\nTeks layar (mungkin memuat teks menu; rumus dan simbol bisa kurang di teks, utamakan gambar):\n" + q
             if (bmp != null) {
                 Thread {
                     val b64 = ansJpeg(bmp)
-                    ui.post { ansSend(b64, prompt, src, gen) }
+                    ui.post { ansSend(b64, prompt, src, gen, multi) }
                 }.start()
-            } else ansSend(null, prompt, src, gen)
+            } else ansSend(null, prompt, src, gen, multi)
         } else if (bmp != null) {
             Thread {
                 val b64 = Base64.encodeToString(toJpegBytes(bmp), Base64.NO_WRAP)
-                ui.post { ansSend(b64, if (ansFindOptions(src.lines).size >= 2) ANS_PROMPT else ANS_PROMPT_SHORT, src, gen) }
+                ui.post { ansSend(b64, if (multi) ANS_MULTI_PROMPT else if (ansFindOptions(src.lines).size >= 2) ANS_PROMPT else ANS_PROMPT_SHORT, src, gen, multi) }
             }.start()
         } else ansFinish("Gagal membaca layar")
     }
 
-    private fun ansSend(b64: String?, prompt: String, src: AnsSrc, gen: Int) {
+    private fun ansSend(b64: String?, prompt: String, src: AnsSrc, gen: Int, multi: Boolean = false) {
         val eng = ansEngine
         if (!ansRunning || gen != ansGen || eng == null) return
-        eng.ask(b64, prompt) { rep ->
+        eng.ask(b64, prompt, multi) { reps ->
             if (!ansRunning || gen != ansGen) return@ask
-            if (rep == null) {
+            if (reps == null || reps.isEmpty()) {
                 ansFinish("AI tidak menjawab")
                 toast("Answer: AI tidak menjawab. Coba ganti AI di pengaturan, lalu tekan Start lagi.")
                 return@ask
             }
-            ansReply = rep
-            ansRender(rep, src.lines, src.w, src.h, true)
+            val numbered = reps.filter { it.kind == 'N' }
+            if (multi && numbered.isNotEmpty()) {
+                ansReply = null
+                ansMulti = numbered
+                ansRenderMulti(numbered, src.lines, src.w, src.h, true)
+            } else {
+                val rep = reps.last()
+                ansMulti = null
+                ansReply = rep
+                ansRender(rep, src.lines, src.w, src.h, true)
+            }
             ansFinish(null)
         }
     }
@@ -2436,8 +2578,11 @@ class FloatService : Service() {
 
     /** Layar digulir: kotak ikut bergeser bila selisih diketahui; sesudah itu baca ulang isi layar dan kunci ke posisi pilihan yang benar. */
     private fun ansOnScroll(dy: Int, known: Boolean) {
-        val rep = ansReply ?: return
-        if (ansRunning || rep.kind != 'J') return
+        if (ansRunning) return
+        if (ansMulti == null) {
+            val rep = ansReply ?: return
+            if (rep.kind != 'J') return
+        }
         if (known) {
             for (v in ansMovers) v.translationY += -dy.toFloat()
         } else {
@@ -2448,7 +2593,9 @@ class FloatService : Service() {
     }
 
     private val ansRescanRun = Runnable {
-        val rep = ansReply ?: return@Runnable
+        val rep = ansReply
+        val multiReps = ansMulti
+        if (rep == null && multiReps == null) return@Runnable
         if (ansRunning) return@Runnable
         val my = ++ansScanSeq
         val root = ansBox
@@ -2457,21 +2604,22 @@ class FloatService : Service() {
             root?.visibility = View.INVISIBLE
             root != null
         }) { src, _ ->
-            if (my != ansScanSeq || ansRunning || ansReply == null) return@ansRead
+            if (my != ansScanSeq || ansRunning || (ansReply == null && ansMulti == null)) return@ansRead
             if (src == null) {
                 root?.visibility = View.VISIBLE
                 return@ansRead
             }
-            ansRender(rep, src.lines, src.w, src.h, false)
+            if (multiReps != null) ansRenderMulti(multiReps, src.lines, src.w, src.h, false)
+            else if (rep != null) ansRender(rep, src.lines, src.w, src.h, false)
         }
     }
 
     /** Kotak satu pilihan: baris huruf pilihan ditambah baris di bawahnya yang menyambung (teks panjang, pecahan) sampai pilihan berikutnya. */
-    private fun ansOptBox(lines: List<Pair<Rect, String>>, opts: List<AnsOpt>, k: Int, sw: Int, sh: Int): Rect {
+    private fun ansOptBox(lines: List<Pair<Rect, String>>, opts: List<AnsOpt>, k: Int, sw: Int, sh: Int, limitTop: Float = Float.MAX_VALUE): Rect {
         val o = lines[opts[k].idx].first
         val lh = maxOf(o.height(), dp(14))
         val lo = o.top - lh * 0.6f
-        val hi = if (k + 1 < opts.size) lines[opts[k + 1].idx].first.top - lh * 0.6f else Float.MAX_VALUE
+        val hi = if (k + 1 < opts.size) lines[opts[k + 1].idx].first.top - lh * 0.6f else limitTop
         val optIdx = opts.map { it.idx }.toSet()
         val u = Rect(o)
         for ((i, l) in lines.withIndex()) {
@@ -2939,6 +3087,8 @@ class FloatService : Service() {
         }
     }
 
+    private var aiImgCount = 0 // gambar yang sudah dikirim di percakapan Duck.ai saat ini
+
     private fun askWebGo(hasImg: Boolean, prompt: String, forceTarget: Int? = null, canFallback: Boolean = true) {
         val chosen = Prefs.aiTarget(c)
         val target = forceTarget ?: effectiveAi(chosen)
@@ -2952,8 +3102,13 @@ class FloatService : Service() {
         val needFill = !hasImg && base == null
         val onSite = onAiSite(target)
         // lanjut chat hanya bila AI sudah pernah dipakai; halaman hasil pemanasan yang belum dipakai langsung dipakai (tanpa dimuat ulang)
-        val resume = onSite && aiUsed
+        // Duck.ai hanya menerima 5 gambar per percakapan ("Kamu hanya bisa melampirkan gambar 5 per percakapan."):
+        // bila sudah penuh, mulai percakapan baru (muat ulang) alih-alih melanjutkan
+        val chatFull = target == 0 && hasImg && aiImgCount >= 5
+        val resume = onSite && aiUsed && !chatFull
         val reuse = onSite && !aiUsed && (hasImg || base == null)
+        if (!resume) aiImgCount = 0
+        if (hasImg) aiImgCount++
         aiUsed = true
         Diag.add(c, "Tanya AI ke $name, gambar=$hasImg, lanjut chat=$resume, pakai halaman hangat=$reuse, existed=${web != null}")
         pendingPrompt = if (hasImg || needFill) prompt else null

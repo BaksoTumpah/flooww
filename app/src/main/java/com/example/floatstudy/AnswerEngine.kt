@@ -23,13 +23,15 @@ class AnswerEngine(
     private val ovType: Int
 ) {
     /** kind: J = pilihan ganda (huruf, bisa lebih dari satu), P = menjodohkan, I = isian singkat. text = isi balasan setelah titik dua. */
-    class Reply(val kind: Char, val text: String)
+    class Reply(val kind: Char, val text: String, val no: String = "")
 
     private var web: WebView? = null
     private var holder: android.widget.FrameLayout? = null
     private var b64: String = ""
     private var gen = 0
     private var busy = false
+    private var target = 0
+    private var imgs = 0 // gambar yang sudah dikirim di percakapan ini (Duck.ai: maks 5 per percakapan)
 
     val isBusy: Boolean get() = busy
 
@@ -43,6 +45,8 @@ class AnswerEngine(
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
     fun start(target: Int) {
         stop()
+        this.target = target
+        imgs = 0
         val dm = c.resources.displayMetrics
         val h = android.widget.FrameLayout(c)
         val w = WebView(c)
@@ -105,8 +109,8 @@ class AnswerEngine(
     // jumlah dan isi balasan terakhir berformat "JAWABAN: ...", "PASANGAN: ..." atau "ISIAN: ..." di teks halaman.
     // Isi yang diawali "[" dilewati: itu contoh format dari perintah kita sendiri yang ikut tampil di halaman.
     private val REPLY_JS = "(function(){var t=document.body?document.body.innerText:'';" +
-        "var re=/HASIL-(JAWABAN|PASANGAN|ISIAN)\\s*[:：]\\s*([^\\s\\[][^\\n]{0,200})/gi;var n=0,m,k='',x='';" +
-        "while((m=re.exec(t))){n++;k=m[1].charAt(0).toUpperCase();x=m[2];}return {n:n,k:k,t:x};})()"
+        "var re=/HASIL-(JAWABAN|PASANGAN|ISIAN|\\d{1,3})\\s*[:：]\\s*([^\\s\\[][^\\n]{0,300})/gi;var n=0,m,a=[];" +
+        "while((m=re.exec(t))){n++;var d=/^\\d/.test(m[1]);a.push([d?'N':m[1].charAt(0).toUpperCase(),d?m[1]:'',m[2]]);}return {n:n,a:a};})()"
 
     private val INJECT_JS = "(function(){try{var b=window.floowwImg.get();if(!b)return 0;" +
         "var s=atob(b),a=new Uint8Array(s.length);for(var i=0;i<s.length;i++)a[i]=s.charCodeAt(i);" +
@@ -143,7 +147,7 @@ class AnswerEngine(
     }
 
     /** Kirim gambar soal + perintah, tunggu balasan. cb dipanggil di thread utama; null bila gagal atau waktu habis. */
-    fun ask(imageB64: String?, prompt: String, cb: (Reply?) -> Unit) {
+    fun ask(imageB64: String?, prompt: String, multi: Boolean = false, cb: (List<Reply>?) -> Unit) {
         val w = web
         if (w == null || busy) {
             cb(null)
@@ -174,24 +178,27 @@ class AnswerEngine(
                 w.evaluateJavascript(REPLY_JS) { r ->
                     if (!alive()) return@evaluateJavascript
                     var n = 0
-                    var k = ""
-                    var t = ""
+                    val items = ArrayList<Reply>()
                     try {
                         val o = org.json.JSONObject(r ?: "{}")
                         n = o.optInt("n")
-                        k = o.optString("k")
-                        t = o.optString("t")
+                        val arr = o.optJSONArray("a")
+                        if (arr != null) for (i in 0 until arr.length()) {
+                            val e = arr.getJSONArray(i)
+                            items.add(Reply(e.getString(0)[0], e.getString(2), e.getString(1)))
+                        }
                     } catch (e: Exception) {
                     }
-                    if (n > base && k.isNotEmpty()) {
-                        val key = "$k|$t"
-                        // balasan panjang (isian, pasangan) bisa masih diketik AI: tunggu lebih lama sampai tidak berubah
-                        val need = if (k == "J") 1 else 2
+                    if (n > base && items.size > base) {
+                        val fresh = items.subList(base, items.size).toList()
+                        val key = fresh.joinToString("\n") { it.kind + it.no + "|" + it.text }
+                        // balasan panjang (isian, pasangan, banyak soal) bisa masih diketik AI: tunggu lebih lama sampai tidak berubah
+                        val need = if (multi) 3 else if (fresh.last().kind == 'J') 1 else 2
                         if (key == lastSeen) stable++ else stable = 0
                         lastSeen = key
                         if (stable >= need) {
                             busy = false
-                            cb(Reply(k[0], t.trim().trimEnd('*', ' ')))
+                            cb(fresh.map { Reply(it.kind, it.text.trim().trimEnd('*', ' '), it.no) })
                             return@evaluateJavascript
                         }
                     }
@@ -267,6 +274,16 @@ class AnswerEngine(
                 } else ui.postDelayed({ ready() }, 150)
             }
         }
-        ready()
+        // Duck.ai hanya menerima 5 gambar per percakapan: bila penuh, muat ulang halaman = percakapan baru
+        if (imageB64 != null && imgs >= 5) {
+            imgs = 0
+            w.loadUrl(URLS[target])
+            Diag.add(c, "Answer: percakapan baru (batas 5 gambar)")
+            imgs++
+            ui.postDelayed({ ready() }, 1500)
+        } else {
+            if (imageB64 != null) imgs++
+            ready()
+        }
     }
 }
