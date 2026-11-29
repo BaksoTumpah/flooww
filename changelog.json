@@ -70,5 +70,9 @@
   {
     "v": 33,
     "n": "Jendela mengambang selalu TYPE_ACCESSIBILITY_OVERLAY, tanpa cadangan overlay biasa"
+  },
+  {
+    "v": 34,
+    "n": "Answer hanya kirim teks (hasil baca layar atau OCR), tanpa gambar. - Multi soal tidak terjawab bila disertai gambar; sekarang teks saja - Teks kosong: berhenti dengan pesan, tidak bertanya ke AI"
   }
 ]
