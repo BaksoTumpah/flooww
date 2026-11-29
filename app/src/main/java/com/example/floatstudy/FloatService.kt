@@ -2230,7 +2230,7 @@ class FloatService : Service() {
         // kotak jawaban lama sudah dilepas: beri jeda singkat supaya tidak ikut tertangkap
         ui.postDelayed({
             if (!ansRunning || g != ansGen) return@postDelayed
-            ansRead(false, { false }, !Prefs.dataSaver(c)) { src, bmp ->
+            ansRead(false, { false }, false) { src, bmp ->
                 if (!ansRunning || g != ansGen) return@ansRead
                 if (src == null) {
                     toast("Answer: gagal membaca layar")
@@ -2495,25 +2495,18 @@ class FloatService : Service() {
     private fun ansAsk(src: AnsSrc, bmp: Bitmap?, gen: Int) {
         ansSetStatus("Bertanya ke AI…")
         val multi = ansIsMulti(src.lines)
-        if (src.fromText) {
-            // teks layar dikirim bersama gambar kecil (cepat diunggah)
-            val q = src.lines.joinToString("\n") { it.second }.take(4000)
-            // ada soal tapi tidak ada pilihan A, B, ... berarti jawaban singkat: AI hanya diminta satu jawaban singkat
-            val hasOpts = ansFindOptions(src.lines).size >= 2
-            val head = if (multi) ANS_MULTI_PROMPT else if (hasOpts) ANS_PROMPT else ANS_PROMPT_SHORT
-            val prompt = head + "\n\nTeks layar (mungkin memuat teks menu; rumus dan simbol bisa kurang di teks, utamakan gambar):\n" + q
-            if (bmp != null) {
-                Thread {
-                    val b64 = ansJpeg(bmp)
-                    ui.post { ansSend(b64, prompt, src, gen, multi) }
-                }.start()
-            } else ansSend(null, prompt, src, gen, multi)
-        } else if (bmp != null) {
-            Thread {
-                val b64 = Base64.encodeToString(toJpegBytes(bmp), Base64.NO_WRAP)
-                ui.post { ansSend(b64, if (multi) ANS_MULTI_PROMPT else if (ansFindOptions(src.lines).size >= 2) ANS_PROMPT else ANS_PROMPT_SHORT, src, gen, multi) }
-            }.start()
-        } else ansFinish("Gagal membaca layar")
+        if (src.lines.isEmpty()) {
+            ansFinish("Tidak ada teks soal terbaca")
+            toast("Answer: tidak ada teks soal terbaca di layar")
+            return
+        }
+        // hanya teks (hasil baca layar atau OCR) yang dikirim, tanpa gambar: lebih cepat dan multi soal terjawab
+        val q = src.lines.joinToString("\n") { it.second }.take(4000)
+        // ada soal tapi tidak ada pilihan A, B, ... berarti jawaban singkat: AI hanya diminta satu jawaban singkat
+        val hasOpts = ansFindOptions(src.lines).size >= 2
+        val head = if (multi) ANS_MULTI_PROMPT else if (hasOpts) ANS_PROMPT else ANS_PROMPT_SHORT
+        val prompt = head + "\n\nTeks soal di layar (mungkin memuat teks menu):\n" + q
+        ansSend(null, prompt, src, gen, multi)
     }
 
     private fun ansSend(b64: String?, prompt: String, src: AnsSrc, gen: Int, multi: Boolean = false) {
