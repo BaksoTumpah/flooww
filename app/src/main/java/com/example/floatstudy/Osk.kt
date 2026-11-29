@@ -30,8 +30,21 @@ class Osk(private val c: Context, var wm: WindowManager, var type: Int = WindowM
     private val ui = Handler(Looper.getMainLooper())
     private val pal get() = Ui.pal(c)
 
-    /** Warna keyboard mengikuti warna tema yang dipilih (warna bubble). */
-    private fun tint(base: Int, t: Float) = Ui.mix(base, Prefs.bubbleColor(c), t)
+    /**
+     * Warna keyboard mengikuti warna bubble: bubble putih berarti keyboard putih, bubble gelap berarti keyboard gelap.
+     * Tulisan hitam di atas warna terang dan putih di atas warna gelap.
+     */
+    private val kbBase get() = Prefs.bubbleColor(c)
+    private val kbLight: Boolean
+        get() {
+            val b = kbBase
+            val lum = (0.299 * ((b shr 16) and 255) + 0.587 * ((b shr 8) and 255) + 0.114 * (b and 255)) / 255.0
+            return lum > 0.62
+        }
+    private val kbText get() = if (kbLight) 0xFF1F1B2E.toInt() else 0xFFFFFFFF.toInt()
+    private val kbKey get() = if (kbLight) Ui.mix(kbBase, 0xFF000000.toInt(), 0.07f) else Ui.mix(kbBase, 0xFFFFFFFF.toInt(), 0.14f)
+    private val kbSpecial get() = if (kbLight) Ui.mix(kbBase, 0xFF000000.toInt(), 0.16f) else Ui.mix(kbBase, 0xFFFFFFFF.toInt(), 0.26f)
+    private val kbOn get() = if (kbLight) Ui.mix(kbBase, 0xFF000000.toInt(), 0.62f) else Ui.mix(kbBase, 0xFFFFFFFF.toInt(), 0.40f)
     private var view: LinearLayout? = null
     private var target: OskTarget? = null
     private var shift = false
@@ -123,7 +136,7 @@ class Osk(private val c: Context, var wm: WindowManager, var type: Int = WindowM
         val keyH = (dp(48) * scale).toInt()
         val root = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
-            background = Ui.clay(c, tint(pal.surface, 0.16f), dp(18), 4f)
+            background = Ui.clay(c, kbBase, dp(18), 4f)
             setPadding(dp(6), dp(6), dp(6), dp(10))
             alpha = Prefs.get(c, Setting.OSK_ALPHA) / 100f
             setOnTouchListener { _, ev ->
@@ -323,9 +336,9 @@ class Osk(private val c: Context, var wm: WindowManager, var type: Int = WindowM
             v.gravity = Gravity.CENTER
             v.textSize = 40f
             v.typeface = Typeface.DEFAULT_BOLD
-            v.setTextColor(pal.on)
+            v.setTextColor(kbText)
             v.isSoundEffectsEnabled = false
-            v.background = Ui.round(if (pal.night) 0xFF4A4568.toInt() else 0xFFFFFFFF.toInt(), dp(18), Prefs.bubbleColor(c), dp(2))
+            v.background = Ui.round(kbKey, dp(18), kbOn, dp(2))
             val kl = IntArray(2)
             d.view.getLocationOnScreen(kl)
             val rl = IntArray(2)
@@ -378,11 +391,11 @@ class Osk(private val c: Context, var wm: WindowManager, var type: Int = WindowM
         gravity = Gravity.CENTER
         textSize = if (label.length > 1 && label != "▼") 14f else 21f
         typeface = Typeface.DEFAULT_BOLD
-        setTextColor(if (primary || on) 0xFFFFFFFF.toInt() else pal.on)
+        setTextColor(if (primary || on) 0xFFFFFFFF.toInt() else kbText)
         val col = when {
-            primary || on -> Prefs.bubbleColor(c)
-            special -> tint(pal.field, 0.30f)
-            else -> tint(pal.surface, 0.16f)
+            primary || on -> kbOn
+            special -> kbSpecial
+            else -> kbKey
         }
         background = Ui.clay(c, col, dp(10), 2f)
         layoutParams = LinearLayout.LayoutParams(if (h > 0 && w > 0f) 0 else LinearLayout.LayoutParams.WRAP_CONTENT, h, w).apply {

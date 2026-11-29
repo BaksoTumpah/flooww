@@ -109,8 +109,8 @@ class AnswerEngine(
     // jumlah dan isi balasan terakhir berformat "JAWABAN: ...", "PASANGAN: ..." atau "ISIAN: ..." di teks halaman.
     // Isi yang diawali "[" dilewati: itu contoh format dari perintah kita sendiri yang ikut tampil di halaman.
     private val REPLY_JS = "(function(){var t=document.body?document.body.innerText:'';" +
-        "var re=/HASIL-(JAWABAN|PASANGAN|ISIAN|\\d{1,3})\\s*[:：]\\s*([^\\s\\[][^\\n]{0,300})/gi;var n=0,m,a=[];" +
-        "while((m=re.exec(t))){n++;var d=/^\\d/.test(m[1]);a.push([d?'N':m[1].charAt(0).toUpperCase(),d?m[1]:'',m[2]]);}return {n:n,a:a};})()"
+        "var re=/HASIL-(JAWABAN|PASANGAN|ISIAN|\\d{1,3})\\s*[:：]\\s*([^\\s\\[](?:(?!HASIL-)[^\\n]){0,300})/gi;var n=0,m,a=[];" +
+        "while((m=re.exec(t))){n++;var d=/^\\d/.test(m[1]);a.push([d?'N':m[1].charAt(0).toUpperCase(),d?m[1]:'',m[2]]);}var lim=/melampirkan gambar|attach (up to )?\\d+ images?|only attach/i.test(t.slice(-800))?1:0;return {n:n,a:a,lim:lim};})()"
 
     private val INJECT_JS = "(function(){try{var b=window.floowwImg.get();if(!b)return 0;" +
         "var s=atob(b),a=new Uint8Array(s.length);for(var i=0;i<s.length;i++)a[i]=s.charCodeAt(i);" +
@@ -172,22 +172,34 @@ class AnswerEngine(
             fun poll() {
                 if (!alive()) return
                 if (SystemClock.elapsedRealtime() - t0 > 90_000) {
-                    fail("balasan tidak muncul")
+                    // catat ujung teks halaman agar terlihat apa yang dibalas AI (bukan format yang dicari)
+                    w.evaluateJavascript("(function(){var t=document.body?document.body.innerText:'';return t.slice(-500);})()") { tail ->
+                        Diag.add(c, "Answer: ujung halaman saat waktu habis: " + (tail ?: "").replace("\\n", " ").take(500))
+                        fail("balasan tidak muncul")
+                    }
                     return
                 }
                 w.evaluateJavascript(REPLY_JS) { r ->
                     if (!alive()) return@evaluateJavascript
                     var n = 0
+                    var lim = false
                     val items = ArrayList<Reply>()
                     try {
                         val o = org.json.JSONObject(r ?: "{}")
                         n = o.optInt("n")
+                        lim = o.optInt("lim") == 1
                         val arr = o.optJSONArray("a")
                         if (arr != null) for (i in 0 until arr.length()) {
                             val e = arr.getJSONArray(i)
                             items.add(Reply(e.getString(0)[0], e.getString(2), e.getString(1)))
                         }
                     } catch (e: Exception) {
+                    }
+                    if (lim && n <= base) {
+                        // Duck.ai menolak gambar ke-6 dalam satu percakapan: Start berikutnya memuat percakapan baru
+                        imgs = 5
+                        fail("batas gambar per percakapan Duck.ai")
+                        return@evaluateJavascript
                     }
                     if (n > base && items.size > base) {
                         val fresh = items.subList(base, items.size).toList()

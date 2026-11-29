@@ -2014,7 +2014,13 @@ class FloatService : Service() {
                             bmp, x, y,
                             r.width().coerceIn(1, bmp.width - x), r.height().coerceIn(1, bmp.height - y)
                         )
-                        sendReadText(text, crop)
+                        if (text.isNotBlank()) {
+                            sendReadText(text, crop)
+                        } else {
+                            // tidak ada teks node (soal berupa gambar): baca dengan OCR dulu, lalu kirim teks bersama gambar
+                            toast("Membaca teks dengan OCR…")
+                            Ocr.read(crop) { res -> sendReadText(res.getOrNull().orEmpty(), crop) }
+                        }
                     }
                 }, 150)
             }
@@ -2870,7 +2876,17 @@ class FloatService : Service() {
                         askWeb(null, Prefs.prompt(c) + "\n\n" + text.take(3000), "Tanya AI" to text)
                     } else if (text != null) {
                         askWeb(bmp, Prefs.prompt(c) + "\n\nTeks hasil baca layar (bisa kurang lengkap pada rumus dan simbol, utamakan gambar):\n" + text.take(3000), "Tanya AI" to text)
-                    } else askWeb(bmp, Prefs.prompt(c), "Tanya AI" to "")
+                    } else {
+                        // tidak ada teks node: OCR dulu supaya teks ikut terkirim bersama gambar
+                        Ocr.read(bmp) { res ->
+                            val t = res.getOrNull()?.takeIf { it.isNotBlank() }
+                            when {
+                                t == null -> askWeb(bmp, Prefs.prompt(c), "Tanya AI" to "")
+                                Prefs.dataSaver(c) -> askWeb(null, Prefs.prompt(c) + "\n\n" + t.take(3000), "Tanya AI" to t)
+                                else -> askWeb(bmp, Prefs.prompt(c) + "\n\nTeks hasil baca layar (bisa kurang lengkap pada rumus dan simbol, utamakan gambar):\n" + t.take(3000), "Tanya AI" to t)
+                            }
+                        }
+                    }
                 }
                 M_TR -> {
                     openTool(M_TR)
@@ -3113,12 +3129,16 @@ class FloatService : Service() {
         }
     }
 
+    private var askT0 = 0L
+    private var curAiTarget = 0
     private var aiImgCount = 0 // gambar yang sudah dikirim di percakapan Duck.ai saat ini
 
     private fun askWebGo(hasImg: Boolean, prompt: String, forceTarget: Int? = null, canFallback: Boolean = true) {
         val chosen = Prefs.aiTarget(c)
         val target = forceTarget ?: effectiveAi(chosen)
         val gen = ++aiWatchGen
+        askT0 = android.os.SystemClock.elapsedRealtime()
+        curAiTarget = target
         val name = Prefs.AI_NAMES[target]
         if (forceTarget == null && target != chosen) toast("Batas ${Prefs.AI_NAMES[chosen]} habis hari ini, memakai $name")
         lastCopied = prompt
@@ -3261,7 +3281,7 @@ class FloatService : Service() {
                 val nowT = android.os.SystemClock.elapsedRealtime()
                 if (quiet >= 0 && attachReadyT0 == 0L) attachReadyT0 = nowT
                 // tenang 0,15 detik; halaman yang terus bergerak (animasi) ditunggu paling lama 0,9 detik sejak kolom pesan ada
-                val settled = quiet >= 150 || (attachReadyT0 > 0 && nowT - attachReadyT0 >= 900)
+                val settled = quiet >= 150 || (attachReadyT0 > 0 && nowT - attachReadyT0 >= (if (curAiTarget == 2) 300L else 900L))
                 if (resume && quiet >= 0 || settled || (waited >= ATTACH_MAX_MS - 2000 && quiet >= 0)) {
                     attachDone = true
                     w.evaluateJavascript(COUNT_JS) { base ->
@@ -3323,6 +3343,7 @@ class FloatService : Service() {
     private fun fillAndSend() {
         val p = pendingPrompt ?: return
         pendingPrompt = null
+        Diag.add(c, "AI: mulai isi dan kirim ${android.os.SystemClock.elapsedRealtime() - askT0} ms setelah Tanya AI (${Prefs.AI_NAMES[curAiTarget]})")
         val q = org.json.JSONObject.quote(p.take(3000))
         web?.evaluateJavascript(
             "(function(){" + AI_PICK_JS + "var e=pick();" +
