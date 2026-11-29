@@ -45,7 +45,9 @@ object Updater {
 
     /** Repo rilis publik (hanya berisi APK). */
     private const val RELEASE_REPO = "BaksoTumpah/flooww-rilis"
-    private const val DEFAULT_INFO_URL = "https://github.com/$RELEASE_REPO/releases/latest/download/update.json"
+    // flooww uji membaca rilis bernama tetap "uji" (diisi tiap build cabang uji), flooww biasa membaca rilis terbaru
+    private val DEFAULT_INFO_URL = if (BuildConfig.IS_UJI) "https://github.com/$RELEASE_REPO/releases/download/uji/update.json"
+        else "https://github.com/$RELEASE_REPO/releases/latest/download/update.json"
     private const val API_LATEST = "https://api.github.com/repos/$RELEASE_REPO/releases/latest"
 
     private fun open(u: String): HttpURLConnection {
@@ -95,7 +97,7 @@ object Updater {
     /** Ambil info pembaruan (thread latar). Melempar Exception bila gagal. */
     fun fetch(c: Context): Info {
         val custom = BuildConfig.UPDATE_URL.trim()
-        val first = if (custom.startsWith("https://")) custom else DEFAULT_INFO_URL
+        val first = if (!BuildConfig.IS_UJI && custom.startsWith("https://")) custom else DEFAULT_INFO_URL
         try {
             val o = JSONObject(get(first))
             var u = o.getString("url")
@@ -130,6 +132,7 @@ object Updater {
         } catch (e: Exception) {
             // update.json belum ada di rilis: baca langsung dari API rilis GitHub
         }
+        if (BuildConfig.IS_UJI) error("Info pembaruan uji belum ada.")
         val o = JSONObject(get(API_LATEST))
         val tag = o.optString("tag_name")
         // hanya rilis flooww (tag v10, v11, ...) dan hanya berkas flooww.apk; rilis atau APK aplikasi admin diabaikan

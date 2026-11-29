@@ -499,13 +499,13 @@ class MainActivity : Activity() {
                     val cur = BuildConfig.VERSION_NAME.ifBlank { BuildConfig.VERSION_CODE.toString() }
                     // popup muncul setiap aplikasi dibuka selama ada versi baru, tanpa "lewati"
                     fun popup(i: Updater.Info) = UpdateDialog.show(
-                        this, i, "flooww", cur, Prefs.bubbleColor(this),
+                        this, i, if (BuildConfig.IS_UJI) "flooww uji" else "flooww", cur, Prefs.bubbleColor(this),
                         onLater = { }, onStatus = { t -> msg.text = t }
                     )
                     when {
                         info.version <= BuildConfig.VERSION_CODE -> msg.text = "Versi ${BuildConfig.VERSION_NAME}. Sudah yang terbaru." + changelog(info)
                         li == null -> msg.text = "Versi ${info.version} tersedia. Masukkan lisensi dulu untuk memperbarui." + changelog(info)
-                        li.maxVersion in 1 until info.version -> {
+                        !BuildConfig.IS_UJI && li.maxVersion in 1 until info.version -> {
                             val warn = "Lisensi Anda berlaku sampai versi ${li.maxVersion}. Versi ${info.version} butuh lisensi baru dari admin. Versi yang terpasang tetap bisa dipakai."
                             msg.text = "Versi ${info.version} tersedia, di luar jatah lisensi (sampai versi ${li.maxVersion}). Hubungi admin." + changelog(info)
                             popup(Updater.Info(info.version, info.url, warn + "\n\n" + info.notes, info.sha256))

@@ -111,6 +111,52 @@ jobs:
           name: flow-admin-release
           path: admin/build/outputs/apk/release/*.apk
 
+      # "flooww uji": aplikasi terpisah (paket .uji, ikon kuning) hanya untuk cabang uji. Memperbarui diri dari rilis bernama "uji"
+      # di repo rilis (bukan rilis terbaru), jadi pelanggan flooww tidak terpengaruh. Versi uji = nomor run workflow.
+      - name: Build flooww uji
+        if: startsWith(github.ref_name, 'uji')
+        env:
+          FLOOWW_KEYSTORE_B64: ${{ secrets.FLOOWW_KEYSTORE_B64 }}
+          FLOOWW_STORE_PASSWORD: ${{ secrets.FLOOWW_STORE_PASSWORD }}
+          FLOOWW_KEY_ALIAS: ${{ secrets.FLOOWW_KEY_ALIAS }}
+          FLOOWW_KEY_PASSWORD: ${{ secrets.FLOOWW_KEY_PASSWORD }}
+          FLOOWW_DB_URL: ${{ vars.FLOOWW_DB_URL }}
+        run: gradle :app:assembleUji -Puniversal -PujiVersion=${{ github.run_number }} --no-daemon
+
+      - name: Upload flooww uji
+        if: startsWith(github.ref_name, 'uji')
+        uses: actions/upload-artifact@v4
+        with:
+          name: flooww-uji
+          path: app/build/outputs/apk/uji/*.apk
+
+      - name: Publish flooww uji ke repo rilis
+        if: startsWith(github.ref_name, 'uji') && env.RELEASE_REPO != '' && env.RELEASE_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          VER=${{ github.run_number }}
+          APK=$(ls app/build/outputs/apk/uji/*.apk | head -1)
+          unzip -tq "$APK" >/dev/null || { echo "::error::Zip rusak: $APK"; exit 1; }
+          APKSIGNER=$(ls "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          if [ -n "$APKSIGNER" ]; then "$APKSIGNER" verify "$APK" || { echo "::error::Tanda tangan tidak valid"; exit 1; }; fi
+          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          NOTES=$(git log -1 --pretty=%s | tr -d '"\\')
+          mkdir -p rel-uji
+          cp "$APK" rel-uji/flooww.apk
+          jq -n --argjson version "$VER" --arg url "https://github.com/$RELEASE_REPO/releases/download/uji/flooww.apk" \
+            --arg notes "$NOTES" --arg sha "$SHA" \
+            '{version:$version,url:$url,notes:$notes,sha256:$sha,changelog:[{v:$version,n:$notes}]}' > rel-uji/update.json
+          cat rel-uji/update.json
+          # rilis bernama tetap "uji", bukan latest: unduhan dan pembaruan flooww biasa membaca rilis latest
+          if gh release view uji --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release upload uji rel-uji/flooww.apk rel-uji/update.json --clobber --repo "$RELEASE_REPO"
+            gh release edit uji --repo "$RELEASE_REPO" --title "flooww uji versi $VER" --notes "$NOTES" --latest=false --prerelease
+          else
+            gh release create uji rel-uji/flooww.apk rel-uji/update.json --repo "$RELEASE_REPO" --title "flooww uji versi $VER" --notes "$NOTES" --latest=false --prerelease
+          fi
+
       # Unggah APK rilis ke repo publik terpisah (hanya berisi APK) sebagai GitHub Release.
       # Jalan hanya bila variable RELEASE_REPO dan secret RELEASE_TOKEN sudah diisi.
       - name: Publish ke repo rilis

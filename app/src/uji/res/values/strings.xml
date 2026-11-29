@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- nama aplikasi versi uji (terpasang berdampingan dengan flooww) -->
+    <string name="app_name">flooww uji</string>
+    <string name="click_label">flooww uji Auto Clicker</string>
+</resources>

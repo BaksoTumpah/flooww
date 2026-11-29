@@ -193,7 +193,7 @@ object License {
         if (tok.isBlank()) return State.NONE
         val info = parse(tok) ?: return State.BAD
         if (norm(info.device) != norm(deviceCode(c))) return State.WRONG_DEVICE
-        if (info.maxVersion in 1 until BuildConfig.VERSION_CODE) return State.TOO_NEW
+        if (!BuildConfig.IS_UJI && info.maxVersion in 1 until BuildConfig.VERSION_CODE) return State.TOO_NEW
         if (info.expires > 0 && trustedNow(c) > info.expires) return State.EXPIRED
         return State.OK
     }
@@ -209,7 +209,7 @@ object License {
     fun activate(c: Context, token: String): String? {
         val info = parse(token) ?: return "Lisensi tidak valid. Salin ulang dari admin, jangan sampai terpotong."
         if (norm(info.device) != norm(deviceCode(c))) return "Lisensi ini untuk perangkat lain. Kirim kode perangkat ini ke admin."
-        if (info.maxVersion in 1 until BuildConfig.VERSION_CODE) return "Lisensi tidak mencakup versi aplikasi ini. Hubungi admin."
+        if (!BuildConfig.IS_UJI && info.maxVersion in 1 until BuildConfig.VERSION_CODE) return "Lisensi tidak mencakup versi aplikasi ini. Hubungi admin."
         if (info.expires > 0 && trustedNow(c) > info.expires) return "Lisensi ini sudah kedaluwarsa. Hubungi admin untuk lisensi baru."
         Prefs.sp(c).edit().putString("license", token.trim().filter { !it.isWhitespace() }).putBoolean("had_license", true).apply()
         Prefs.setUserName(c, info.name)
