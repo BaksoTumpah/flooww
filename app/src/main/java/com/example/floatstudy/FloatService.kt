@@ -2220,7 +2220,7 @@ class FloatService : Service() {
         // kotak jawaban lama sudah dilepas: beri jeda singkat supaya tidak ikut tertangkap
         ui.postDelayed({
             if (!ansRunning || g != ansGen) return@postDelayed
-            ansRead(false, { false }, true) { src, bmp ->
+            ansRead(false, { false }, !Prefs.dataSaver(c)) { src, bmp ->
                 if (!ansRunning || g != ansGen) return@ansRead
                 if (src == null) {
                     toast("Answer: gagal membaca layar")
@@ -2346,7 +2346,8 @@ class FloatService : Service() {
         "- memilih beberapa jawaban yang benar: huruf dipisah koma (hanya yang benar)\n" +
         "- benar/salah per pernyataan: a-B; b-S; c-B (B = Benar, S = Salah)\n" +
         "- menjodohkan: 1-B; 2-A\n" +
-        "- isian atau jawaban singkat: jawaban singkat saja"
+        "- isian atau jawaban singkat: jawaban singkat saja\n" +
+        "Bila sebuah soal tidak terbaca, lewati nomor itu: jangan tulis barisnya."
 
     private fun ansFindQuestions(lines: List<Pair<Rect, String>>): List<AnsQ> {
         val starts = ArrayList<Pair<Int, Int>>()
@@ -2374,6 +2375,8 @@ class FloatService : Service() {
             val list = ArrayList<AnsAns>()
             for (r in reps) {
                 val no = r.no.toIntOrNull() ?: continue
+                // balasan "tidak terbaca" bukan jawaban: jangan tampilkan labelnya
+                if (Regex("tidak (dapat |bisa )?(terbaca|dibaca|jelas|terlihat)", RegexOption.IGNORE_CASE).containsMatchIn(r.text)) continue
                 val q = qs.firstOrNull { it.no == no }
                 val letters = ansLetters(r.text).first
                 val ok = q != null && letters.isNotEmpty() && q.opts.size >= 2 && !(letters.size >= 3 && letters.size >= q.opts.size)
@@ -2396,8 +2399,11 @@ class FloatService : Service() {
                 val now = ansStem(lines, q)
                 if (now.isNotEmpty() && !ansSame(a.fp, now)) continue
             }
+            val ql = lines[q.idx].first
+            // label tanpa kotak, tepat di atas baris soal (tidak menumpuk di pojok layar)
+            val anchor = Rect(ql.left, ql.top, ql.right, ql.top)
             if (a.chosen.isEmpty()) {
-                items.add(null to "${a.no}. ${a.label}")
+                items.add(anchor to "${a.no}. ${a.label}")
                 continue
             }
             val limit = if (qi + 1 < qs.size) lines[qs[qi + 1].idx].first.top - dp(4).toFloat() else Float.MAX_VALUE
@@ -2409,14 +2415,14 @@ class FloatService : Service() {
                 val label = if (a.multi) "${a.no}. ✓ $ch" else "${a.no}. $ch" + (if (stored.isNotBlank()) ". " + stored.take(40) else "")
                 items.add(ansOptBox(lines, q.opts, k, bw, bh, limit) to label)
             }
-            if (!found && initial) items.add(null to "${a.no}. ${a.label}")
+            if (!found && initial) items.add(anchor to "${a.no}. ${a.label}")
         }
         if (items.isEmpty()) {
             if (!initial) {
                 hideAnsBox()
                 return
             }
-            items.add(null to "Jawaban tidak ada di layar ini")
+            items.add(null to if (ansAnsList.isEmpty()) "AI tidak bisa membaca soal, coba Start lagi" else "Jawaban tidak ada di layar ini")
         }
         showAnsBoxes(items)
     }
@@ -2455,9 +2461,10 @@ class FloatService : Service() {
     private var ansQ: String = ""
     private var ansScanSeq = 0
 
-    /** Gambar untuk AI Answer: sisi terpanjang 1000 px, kualitas 70, supaya unggah cepat tapi rumus masih terbaca. */
+    /** Gambar untuk AI Answer: sisi pendek maks 900 px dan sisi panjang maks 2000 px, kualitas 70. */
     private fun ansJpeg(src: Bitmap): String {
-        val scale = minOf(1f, 1000f / maxOf(src.width, src.height))
+        // layar tinggi (1080x2460): sisi pendek jangan terlalu kecil, kalau tidak teks soal tidak terbaca AI
+        val scale = minOf(1f, 900f / minOf(src.width, src.height), 2000f / maxOf(src.width, src.height))
         val bmp = if (scale < 1f) Bitmap.createScaledBitmap(src, (src.width * scale).toInt(), (src.height * scale).toInt(), true) else src
         val bos = ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.JPEG, 70, bos)
@@ -2509,6 +2516,9 @@ class FloatService : Service() {
                 ansReply = rep
                 ansRender(rep, src.lines, src.w, src.h, true)
             }
+            val qText = src.lines.joinToString(" ") { it.second }.replace(Regex("\\s+"), " ").take(160)
+            val aText = if (multi && numbered.isNotEmpty()) numbered.joinToString("\n") { it.no + ". " + it.text } else reps.last().text
+            Prefs.addHistory(c, "Answer", qText, aText)
             ansFinish(null)
         }
     }
@@ -2685,8 +2695,10 @@ class FloatService : Service() {
                         setStroke(dp(3), green)
                         cornerRadius = dp(8).toFloat()
                     }
+                    // tinggi 0 = hanya label (jawaban teks), tanpa kotak
+                    if (rect.height() <= 0) visibility = View.GONE
                 }
-                root.addView(frame, FrameLayout.LayoutParams(rect.width(), rect.height()).apply {
+                root.addView(frame, FrameLayout.LayoutParams(rect.width(), maxOf(rect.height(), 1)).apply {
                     leftMargin = rect.left
                     topMargin = rect.top
                 })
@@ -2734,13 +2746,20 @@ class FloatService : Service() {
             }
             val head = if (p == Prefs.DEFAULT_PROMPT) "Jawab soal berikut. Jelaskan langkah singkat, lalu tulis jawaban akhir." else p
             toast("Mengirim ${text.length} huruf ke AI…")
-            askWeb(null, head + "\n\n" + text.take(3000))
+            askWeb(null, head + "\n\n" + text.take(3000), "OCR" to text)
+            return
+        }
+        if (Prefs.dataSaver(c) && text.isNotBlank()) {
+            // hemat kuota: teks saja
+            val head = if (p == Prefs.DEFAULT_PROMPT) "Jawab soal berikut. Jelaskan langkah singkat, lalu tulis jawaban akhir." else p
+            toast("Mengirim ${text.length} huruf ke AI (hemat kuota)…")
+            askWeb(null, head + "\n\n" + text.take(3000), "OCR" to text)
             return
         }
         // gambar ikut dikirim: rumus, lambda, pecahan, dan angka kecil dibaca AI dari gambar
         val extra = if (text.isBlank()) "" else "\n\nTeks hasil baca layar (bisa kurang lengkap atau salah pada rumus dan angka, utamakan gambar):\n" + text.take(3000)
         toast("Mengirim gambar dan teks ke AI…")
-        askWeb(img, p + extra)
+        askWeb(img, p + extra, "OCR" to text)
     }
 
     private var offConfirm: View? = null
@@ -2847,9 +2866,11 @@ class FloatService : Service() {
             when (id) {
                 M_ASK -> {
                     // teks dan gambar dikirim bersama: rumus dan simbol dibaca AI dari gambar, teks membantu bagian yang jelas
-                    if (text != null) {
-                        askWeb(bmp, Prefs.prompt(c) + "\n\nTeks hasil baca layar (bisa kurang lengkap pada rumus dan simbol, utamakan gambar):\n" + text.take(3000))
-                    } else askWeb(bmp, Prefs.prompt(c))
+                    if (text != null && Prefs.dataSaver(c)) {
+                        askWeb(null, Prefs.prompt(c) + "\n\n" + text.take(3000), "Tanya AI" to text)
+                    } else if (text != null) {
+                        askWeb(bmp, Prefs.prompt(c) + "\n\nTeks hasil baca layar (bisa kurang lengkap pada rumus dan simbol, utamakan gambar):\n" + text.take(3000), "Tanya AI" to text)
+                    } else askWeb(bmp, Prefs.prompt(c), "Tanya AI" to "")
                 }
                 M_TR -> {
                     openTool(M_TR)
@@ -2932,7 +2953,8 @@ class FloatService : Service() {
     /** URL awal browser bila dibuat khusus untuk situs AI (mencegah memuat Google lalu situs AI = dua kali muat). */
     private var browserStart: String? = null
 
-    private fun askWeb(bmp: Bitmap?, prompt: String) {
+    private fun askWeb(bmp: Bitmap?, prompt: String, hist: Pair<String, String>? = null) {
+        hist?.let { Prefs.addHistory(c, it.first, it.second.ifBlank { "(gambar)" }.take(300), "(jawaban AI ada di Browser)") }
         pendingUpload = null
         pendingB64 = null
         attachDone = false
@@ -4051,6 +4073,42 @@ class FloatService : Service() {
         toast("Disimpan ke catatan")
     }
 
+    /** Simpan seluruh riwayat sebagai berkas .txt di folder Download (Download/flooww di Android 10+). */
+    private fun exportHistory() {
+        val hist = Prefs.history(c)
+        if (hist.isEmpty()) {
+            toast("Riwayat kosong")
+            return
+        }
+        val fmt = java.text.SimpleDateFormat("d MMM yyyy HH:mm", java.util.Locale("id"))
+        val sb = StringBuilder("Riwayat flooww\n\n")
+        for (h in hist) {
+            sb.append(fmt.format(java.util.Date(h.t))).append("  [").append(h.s).append("]\n")
+            if (h.q.isNotBlank()) sb.append("Soal: ").append(h.q).append('\n')
+            sb.append("Jawaban: ").append(h.a).append("\n\n")
+        }
+        val name = "riwayat-flooww-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".txt"
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val cv = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/flooww")
+                }
+                val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                    ?: throw IllegalStateException("insert gagal")
+                contentResolver.openOutputStream(uri)?.use { it.write(sb.toString().toByteArray()) }
+                toast("Diekspor: Download/flooww/$name")
+            } else {
+                val dir = getExternalFilesDir(null) ?: throw IllegalStateException("folder tidak ada")
+                File(dir, name).writeText(sb.toString())
+                toast("Diekspor: ${File(dir, name).absolutePath}")
+            }
+        } catch (e: Exception) {
+            toast("Gagal ekspor: ${e.message}")
+        }
+    }
+
     private fun noteView(): View {
         val col = vbox()
         val input = field("Tulis catatan", true)
@@ -4063,8 +4121,63 @@ class FloatService : Service() {
         val list = vbox().apply { setPadding(dp(2), dp(2), dp(2), dp(2)) }
         val fmt = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale("id"))
 
+        var showHist = false
+
+        fun renderHist() {
+            val hist = Prefs.history(c)
+            if (hist.isEmpty()) {
+                list.addView(note("Belum ada riwayat. Answer, Tanya AI, dan OCR tersimpan di sini otomatis (60 terakhir). Untuk Tanya AI dan OCR yang tersimpan soalnya; jawaban AI ada di Browser."))
+                return
+            }
+            list.addView(row(
+                btn("Ekspor .txt") { exportHistory() },
+                btn("Hapus semua riwayat") {
+                    Prefs.setHistory(c, emptyList())
+                    noteRefresh?.invoke()
+                }
+            ))
+            hist.forEach { h ->
+                val card = vbox().apply {
+                    background = Ui.clay(c, P.surface, dp(14), 3f)
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                }
+                card.addView(TextView(c).apply {
+                    text = fmt.format(java.util.Date(h.t)) + "  ·  " + h.s
+                    textSize = 11f
+                    setTextColor(P.muted)
+                })
+                card.addView(TextView(c).apply {
+                    text = h.q
+                    textSize = 12f
+                    maxLines = 3
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setTextColor(P.muted)
+                })
+                card.addView(TextView(c).apply {
+                    text = h.a
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(P.on)
+                    selectable(this)
+                })
+                card.addView(row(
+                    btn("Salin") { copyText(if (h.s == "Answer") h.a else h.q) },
+                    btn("Ke catatan") { addNote(if (h.s == "Answer") h.q + "\n=> " + h.a else h.q) },
+                    btn("Hapus") {
+                        Prefs.setHistory(c, Prefs.history(c).filter { it.t != h.t })
+                        noteRefresh?.invoke()
+                    }
+                ))
+                list.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(2), dp(3), dp(2), dp(3)) })
+            }
+        }
+
         fun render() {
             list.removeAllViews()
+            if (showHist) {
+                renderHist()
+                return
+            }
             val items = Prefs.notes(c)
             if (items.isEmpty()) {
                 list.addView(note("Belum ada catatan. Tulis di atas lalu Simpan, atau pakai tombol Simpan ke catatan di menu Salin dan Terjemah."))
@@ -4109,7 +4222,11 @@ class FloatService : Service() {
                         addNote(t)
                     }
                 },
-                btn("Kosongkan") { input.setText("") }
+                btn("Kosongkan") { input.setText("") },
+                btn("Riwayat ⇄ Catatan") {
+                    showHist = !showHist
+                    render()
+                }
             )
         )
         col.addView(ScrollView(c).apply { addView(list) }, lay(MATCH, 0, 1f, 2))
@@ -4466,6 +4583,10 @@ class FloatService : Service() {
         col.addView(head("Tujuan Tanya AI dan OCR"))
         col.addView(chips(Prefs.AI_NAMES, 2, { setOf(Prefs.aiTarget(c)) }) { Prefs.setAiTarget(c, it) })
         col.addView(note("Bawaan: Duck.ai (lebih cepat, tanpa login, punya batas harian). Bila salah satu menolak (batas habis), soal otomatis dikirim ke yang satunya. Pilihan ini hanya untuk Tanya AI dan OCR; Answer selalu memakai Duck.ai."))
+
+        col.addView(head("Hemat kuota foto"))
+        col.addView(chips(listOf("Teks + foto", "Teks saja (hemat)"), 2, { setOf(if (Prefs.dataSaver(c)) 1 else 0) }) { Prefs.setDataSaver(c, it == 1) })
+        col.addView(note("Teks saja: Tanya AI, OCR, dan Answer hanya mengirim teks layar, foto dikirim hanya bila teks tidak terbaca. Hemat batas foto Duck.ai, tapi rumus dan simbol bisa kurang tepat."))
 
         // ---- terjemah ----
         col.addView(head("Live Translate: dari bahasa"))

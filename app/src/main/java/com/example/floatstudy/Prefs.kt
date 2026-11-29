@@ -60,6 +60,38 @@ object Prefs {
         sp(c).edit().putString("notes", a.toString()).apply()
     }
 
+    // ---------- riwayat (Answer, Tanya AI, OCR) ----------
+
+    /** Satu entri riwayat: waktu, sumber (Answer / Tanya AI / OCR), soal, jawaban. */
+    class Hist(val t: Long, val s: String, val q: String, val a: String)
+
+    /** Riwayat terbaru di atas, maksimal 60. */
+    fun history(c: Context): List<Hist> = try {
+        val a = org.json.JSONArray(sp(c).getString("ansHist", "[]"))
+        (0 until a.length()).map { val o = a.getJSONObject(it); Hist(o.getLong("t"), o.optString("s", "Answer"), o.getString("q"), o.getString("a")) }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    fun setHistory(c: Context, l: List<Hist>) {
+        val a = org.json.JSONArray()
+        l.take(60).forEach { a.put(org.json.JSONObject().put("t", it.t).put("s", it.s).put("q", it.q).put("a", it.a)) }
+        sp(c).edit().putString("ansHist", a.toString()).apply()
+    }
+
+    fun addHistory(c: Context, src: String, q: String, a: String) {
+        if (a.isBlank()) return
+        setHistory(c, listOf(Hist(System.currentTimeMillis(), src, q.trim(), a.trim())) + history(c))
+    }
+
+    // ---------- hemat kuota: Tanya AI, OCR, dan Answer kirim teks saja bila teks layar terbaca ----------
+
+    fun dataSaver(c: Context): Boolean = sp(c).getBoolean("dataSaver", false)
+
+    fun setDataSaver(c: Context, on: Boolean) {
+        sp(c).edit().putBoolean("dataSaver", on).apply()
+    }
+
     // ---------- AI tujuan untuk Tanya AI dan Terjemah ----------
 
     /** Claude diganti Google AI Mode: pilihan lama 1 (Claude) jadi ChatGPT agar tidak berubah diam-diam. */
