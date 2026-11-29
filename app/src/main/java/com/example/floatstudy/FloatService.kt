@@ -1842,7 +1842,11 @@ class FloatService : Service() {
             lp.y = s[1].coerceIn(0, dm.heightPixels - h)
         }
 
-        val acc = accent
+        // warna kotak: bila warna tema terlalu terang (putih) pakai abu agar tetap terlihat di latar putih
+        val acc = accent.let { a0 ->
+            val lum = (0.299 * ((a0 shr 16) and 255) + 0.587 * ((a0 shr 8) and 255) + 0.114 * (a0 and 255)) / 255.0
+            if (lum > 0.62) 0xFF6B7280.toInt() else a0
+        }
         val box = object : FrameLayout(c) {
             private var mode = 0 // 0 pindah, bit EDGE_* untuk ubah ukuran
             private var dx = 0f
@@ -2355,6 +2359,17 @@ class FloatService : Service() {
         "- isian atau jawaban singkat: jawaban singkat saja\n" +
         "Bila sebuah soal tidak terbaca, lewati nomor itu: jangan tulis barisnya."
 
+    /**
+     * Banyak soal sekaligus bila ada dua soal bernomor atau lebih yang masing-masing punya pilihan, atau tidak ada pilihan
+     * sama sekali (isian). Satu soal dengan daftar pernyataan bernomor (1, 2, 3) lalu pilihan A-E di bawahnya tetap dianggap satu soal.
+     */
+    private fun ansIsMulti(lines: List<Pair<Rect, String>>): Boolean {
+        val qs = ansFindQuestions(lines)
+        if (qs.size < 2) return false
+        val withOpts = qs.count { it.opts.size >= 2 }
+        return withOpts >= 2 || withOpts == 0
+    }
+
     private fun ansFindQuestions(lines: List<Pair<Rect, String>>): List<AnsQ> {
         val starts = ArrayList<Pair<Int, Int>>()
         val seen = HashSet<Int>()
@@ -2473,13 +2488,13 @@ class FloatService : Service() {
         val scale = minOf(1f, 900f / minOf(src.width, src.height), 2000f / maxOf(src.width, src.height))
         val bmp = if (scale < 1f) Bitmap.createScaledBitmap(src, (src.width * scale).toInt(), (src.height * scale).toInt(), true) else src
         val bos = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 70, bos)
+        bmp.compress(Bitmap.CompressFormat.JPEG, 65, bos)
         return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
     }
 
     private fun ansAsk(src: AnsSrc, bmp: Bitmap?, gen: Int) {
         ansSetStatus("Bertanya ke AI…")
-        val multi = ansFindQuestions(src.lines).size >= 2
+        val multi = ansIsMulti(src.lines)
         if (src.fromText) {
             // teks layar dikirim bersama gambar kecil (cepat diunggah)
             val q = src.lines.joinToString("\n") { it.second }.take(4000)
@@ -2502,9 +2517,10 @@ class FloatService : Service() {
     }
 
     private fun ansSend(b64: String?, prompt: String, src: AnsSrc, gen: Int, multi: Boolean = false) {
+        val expect = if (multi) ansFindQuestions(src.lines).size else 0
         val eng = ansEngine
         if (!ansRunning || gen != ansGen || eng == null) return
-        eng.ask(b64, prompt, multi) { reps ->
+        eng.ask(b64, prompt, multi, expect) { reps ->
             if (!ansRunning || gen != ansGen) return@ask
             if (reps == null || reps.isEmpty()) {
                 ansFinish("AI tidak menjawab")
@@ -4657,6 +4673,8 @@ class FloatService : Service() {
 
     // ---------- alat: Hitung ----------
 
+    private var calcAns = 0.0 // hasil terakhir, dipakai tombol Ans dan untuk melanjutkan hitungan
+
     private fun calcView(): View {
         val col = vbox()
         val expr = TextView(c).apply {
@@ -4667,7 +4685,7 @@ class FloatService : Service() {
             setPadding(dp(4), 0, dp(4), 0)
         }
         val res = TextView(c).apply {
-            text = "0"
+            text = Calc.format(calcAns)
             textSize = 32f
             gravity = Gravity.END
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
@@ -4677,56 +4695,102 @@ class FloatService : Service() {
         col.addView(expr)
         col.addView(res)
 
+        var done = false // baru selesai "=": angka baru memulai hitungan baru, operator melanjutkan dari Ans
+        val opKeys = setOf("÷", "×", "-", "+", "^", "x²", "1/x", "n!", "%")
+        var degBtn: TextView? = null
+
+        fun add(t: String) {
+            expr.text = expr.text.toString() + t
+        }
+
         fun press(k: String) {
+            // lanjutkan hitungan: operator setelah "=" (atau di layar kosong) memakai hasil sebelumnya
+            if (k in opKeys) {
+                if (done || expr.text.isEmpty()) {
+                    expr.text = "Ans"
+                    done = false
+                }
+            } else if (done && k != "=" && k != "⌫" && k != "C" && k != "DEG") {
+                expr.text = ""
+                done = false
+            }
             when (k) {
                 "C" -> {
                     expr.text = ""
                     res.text = "0"
+                    calcAns = 0.0
+                    done = false
                 }
-                "⌫" -> expr.text = expr.text.toString().dropLast(1)
-                "=" -> res.text = try {
-                    Calc.format(Calc.eval(expr.text.toString()))
-                } catch (e: Exception) {
-                    "Error"
+                "⌫" -> {
+                    val t = expr.text.toString()
+                    // hapus satu token: nama fungsi atau Ans ikut hilang utuh
+                    val m = Regex("(asin\\(|acos\\(|atan\\(|sin\\(|cos\\(|tan\\(|ln\\(|log\\(|sqrt\\(|√\\(|Ans)$").find(t)
+                    expr.text = if (m != null) t.dropLast(m.value.length) else t.dropLast(1)
+                    done = false
                 }
-                "√" -> expr.text = expr.text.toString() + "√("
-                else -> expr.text = expr.text.toString() + k
+                "=" -> {
+                    try {
+                        val v = Calc.eval(expr.text.toString(), calcAns)
+                        res.text = Calc.format(v)
+                        if (!v.isNaN() && !v.isInfinite()) calcAns = v
+                    } catch (e: Exception) {
+                        res.text = "Error"
+                    }
+                    done = true
+                }
+                "DEG" -> {
+                    Calc.degrees = !Calc.degrees
+                    degBtn?.text = if (Calc.degrees) "DEG" else "RAD"
+                }
+                "x²" -> add("^2")
+                "1/x" -> add("^(-1)")
+                "n!" -> add("!")
+                "10ˣ" -> add("10^(")
+                "eˣ" -> add("e^(")
+                "√" -> add("√(")
+                "sin", "cos", "tan", "asin", "acos", "atan", "ln", "log" -> add("$k(")
+                else -> add(k)
             }
         }
 
         val rows = listOf(
-            listOf("C", "(", ")", "⌫"),
-            listOf("7", "8", "9", "÷"),
-            listOf("4", "5", "6", "×"),
-            listOf("1", "2", "3", "-"),
-            listOf("0", ".", "^", "+"),
-            listOf("√", "%", "π", "=")
+            listOf("DEG", "Ans", "π", "e", "C"),
+            listOf("sin", "cos", "tan", "ln", "log"),
+            listOf("asin", "acos", "atan", "√", "x²"),
+            listOf("(", ")", "n!", "^", "⌫"),
+            listOf("7", "8", "9", "÷", "%"),
+            listOf("4", "5", "6", "×", "1/x"),
+            listOf("1", "2", "3", "-", "+"),
+            listOf("0", ".", "10ˣ", "eˣ", "=")
         )
-        val ops = setOf("÷", "×", "-", "+", "^", "%", "√", "(", ")", "π")
+        val digits = "0123456789."
         for (r in rows) {
             val line = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
             for (k in r) {
                 val equals = k == "="
-                val op = k in ops
-                line.addView(TextView(c).apply {
-                    text = k
+                val num = k.length == 1 && k in digits
+                val label = if (k == "DEG") (if (Calc.degrees) "DEG" else "RAD") else k
+                val tv = TextView(c).apply {
+                    text = label
                     gravity = Gravity.CENTER
-                    textSize = 18f
+                    textSize = if (label.length > 2) 13f else 17f
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     setTextColor(
                         when {
                             equals -> Ui.onAccent(accent)
                             k == "C" -> 0xFFDC2626.toInt()
-                            op -> accent
-                            else -> P.on
+                            num -> P.on
+                            else -> accent
                         }
                     )
                     background = Ui.ripple(
-                        Ui.clay(c, if (equals) accent else P.surface, dp(14), 3f), P.night
+                        Ui.clay(c, if (equals) accent else P.surface, dp(12), 3f), P.night
                     )
                     isClickable = true
                     setOnClickListener { press(k) }
-                }, lay(0, dp(46), 1f, 3))
+                }
+                if (k == "DEG") degBtn = tv
+                line.addView(tv, lay(0, dp(42), 1f, 2))
             }
             col.addView(line)
         }

@@ -147,7 +147,7 @@ class AnswerEngine(
     }
 
     /** Kirim gambar soal + perintah, tunggu balasan. cb dipanggil di thread utama; null bila gagal atau waktu habis. */
-    fun ask(imageB64: String?, prompt: String, multi: Boolean = false, cb: (List<Reply>?) -> Unit) {
+    fun ask(imageB64: String?, prompt: String, multi: Boolean = false, expect: Int = 0, cb: (List<Reply>?) -> Unit) {
         val w = web
         if (w == null || busy) {
             cb(null)
@@ -205,7 +205,8 @@ class AnswerEngine(
                         val fresh = items.subList(base, items.size).toList()
                         val key = fresh.joinToString("\n") { it.kind + it.no + "|" + it.text }
                         // balasan panjang (isian, pasangan, banyak soal) bisa masih diketik AI: tunggu lebih lama sampai tidak berubah
-                        val need = if (multi) 3 else if (fresh.last().kind == 'J') 1 else 2
+                        // multi soal: sudah ada balasan sebanyak soal di layar = cukup dua bacaan sama; selain itu tunggu lebih lama
+                        val need = if (multi) (if (expect > 0 && fresh.size >= expect) 2 else 4) else if (fresh.last().kind == 'J') 2 else 3
                         if (key == lastSeen) stable++ else stable = 0
                         lastSeen = key
                         if (stable >= need) {
@@ -214,7 +215,7 @@ class AnswerEngine(
                             return@evaluateJavascript
                         }
                     }
-                    ui.postDelayed({ poll() }, 700)
+                    ui.postDelayed({ poll() }, 250)
                 }
             }
             poll()
@@ -240,7 +241,7 @@ class AnswerEngine(
                         if (!alive()) return
                         w.evaluateJavascript("(function(b){return ($COUNT_JS)>b?1:0;})($imgBase)") { v ->
                             if (!alive()) return@evaluateJavascript
-                            waited += 60
+                            waited += 50
                             when {
                                 v?.trim() == "1" -> send(base)
                                 waited >= 3000 && tries < 2 -> {
@@ -248,11 +249,11 @@ class AnswerEngine(
                                     inject()
                                 }
                                 waited >= 6000 -> send(base)
-                                else -> ui.postDelayed({ check() }, 60)
+                                else -> ui.postDelayed({ check() }, 50)
                             }
                         }
                     }
-                    ui.postDelayed({ check() }, 100)
+                    ui.postDelayed({ check() }, 40)
                 }
             }
             inject()

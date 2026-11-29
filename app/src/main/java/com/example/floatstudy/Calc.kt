@@ -15,24 +15,29 @@ import kotlin.math.sqrt
 import kotlin.math.tan
 
 object Calc {
-    fun eval(input: String): Double {
+    /** true: sudut dalam derajat (DEG), false: radian (RAD). */
+    var degrees = true
+
+    fun eval(input: String, ans: Double = 0.0): Double {
         val clean = input
+            .lowercase()
             .replace(" ", "")
             .replace("×", "*")
             .replace("÷", "/")
             .replace("√", "sqrt")
             .replace("π", "pi")
             .replace(",", ".")
-        return Parser(clean).parse()
+        return Parser(clean, ans).parse()
     }
 
     fun format(v: Double): String {
         if (v.isNaN() || v.isInfinite()) return "Error"
+        if (abs(v) < 1e-12) return "0" // sisa pembulatan, mis. sin(180)
         if (v == floor(v) && abs(v) < 1e15) return v.toLong().toString()
         return BigDecimal(v).round(MathContext(12)).stripTrailingZeros().toPlainString()
     }
 
-    private class Parser(val s: String) {
+    private class Parser(val s: String, val ans: Double) {
         var i = 0
 
         fun peek(): Char = if (i < s.length) s[i] else '\u0000'
@@ -55,10 +60,15 @@ object Calc {
 
         fun term(): Double {
             var v = unary()
-            while (peek() == '*' || peek() == '/') {
-                val op = s[i++]
-                val r = unary()
-                v = if (op == '*') v * r else v / r
+            while (true) {
+                val ch = peek()
+                if (ch == '*' || ch == '/') {
+                    i++
+                    val r = unary()
+                    v = if (ch == '*') v * r else v / r
+                } else if (ch == '(' || ch.isLetter()) {
+                    v *= unary() // perkalian tersirat: 2sin(30), 3π, 2(4+1)
+                } else break
             }
             return v
         }
@@ -86,9 +96,14 @@ object Calc {
 
         fun postfix(): Double {
             var v = primary()
-            while (peek() == '%') {
-                i++
-                v /= 100.0
+            while (peek() == '%' || peek() == '!') {
+                if (s[i++] == '%') v /= 100.0
+                else {
+                    if (v < 0 || v != floor(v) || v > 170) throw IllegalArgumentException("Faktorial hanya bilangan bulat 0-170")
+                    var f = 1.0
+                    for (k in 2..v.toInt()) f *= k
+                    v = f
+                }
             }
             return v
         }
@@ -113,6 +128,7 @@ object Calc {
                 val name = s.substring(st, i)
                 if (name == "pi") return PI
                 if (name == "e") return E
+                if (name == "ans") return ans
                 if (peek() != '(') throw IllegalArgumentException("Fungsi butuh kurung")
                 i++
                 val a = expr()
@@ -120,9 +136,12 @@ object Calc {
                 i++
                 return when (name) {
                     "sqrt" -> sqrt(a)
-                    "sin" -> sin(Math.toRadians(a))
-                    "cos" -> cos(Math.toRadians(a))
-                    "tan" -> tan(Math.toRadians(a))
+                    "sin" -> sin(if (degrees) Math.toRadians(a) else a)
+                    "cos" -> cos(if (degrees) Math.toRadians(a) else a)
+                    "tan" -> tan(if (degrees) Math.toRadians(a) else a)
+                    "asin" -> kotlin.math.asin(a).let { if (degrees) Math.toDegrees(it) else it }
+                    "acos" -> kotlin.math.acos(a).let { if (degrees) Math.toDegrees(it) else it }
+                    "atan" -> kotlin.math.atan(a).let { if (degrees) Math.toDegrees(it) else it }
                     "ln" -> ln(a)
                     "log" -> log10(a)
                     else -> throw IllegalArgumentException("Fungsi tidak dikenal")
