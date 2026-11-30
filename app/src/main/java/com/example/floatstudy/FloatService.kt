@@ -212,10 +212,16 @@ class FloatService : Service() {
     private val cam: Cam by lazy {
         camInit = true
         Cam(this, ui, { m -> ui.post { toast(m) } }) {
-            try {
-                startActivity(Intent(this, MediaPermActivity::class.java).putExtra("kind", "cam").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            } catch (e: Exception) {
-                toast("Gagal meminta izin kamera")
+            permGate(
+                "Izin kamera belum aktif",
+                "Alat Kamera butuh akses kamera dan mikrofon.",
+                "Bila izin diberikan sekarang, kamera dan suara bisa dipakai dan terdeteksi di Kamera flooww."
+            ) {
+                try {
+                    startActivity(Intent(this, MediaPermActivity::class.java).putExtra("kind", "cam").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (e: Exception) {
+                    toast("Gagal meminta izin kamera")
+                }
             }
         }
     }
@@ -291,12 +297,96 @@ class FloatService : Service() {
         return START_STICKY
     }
 
-    /** Mirror belum aktif: hanya beri keterangan, tanpa dialog izin. */
+    /** Mirror belum aktif: tampilkan dialog izin flooww dulu (bukan dialog Android langsung). */
     private fun needProjection() {
-        toast("Mirror mati. Nyalakan lewat pengaturan titik tiga di bubble, atau hidupkan ulang bubble dari aplikasi.")
+        permGate(
+            "Izin mirror belum aktif",
+            "Tangkap layar dipakai Screenshot, OCR, Tanya AI, dan Answer.",
+            "Bila izin diberikan sekarang, flooww bisa mendeteksi dan membaca layar. Tanpa izin ini fitur tersebut tidak bisa dipakai."
+        ) { requestProjection() }
     }
 
-    /** Minta izin mirror (tangkap layar) lewat layar transparan. Hanya dari tombol di pengaturan titik tiga. */
+    private var permGateView: View? = null
+
+    /**
+     * Dialog izin bawaan flooww (overlay, tidak mengambil fokus aplikasi di bawahnya).
+     * Dialog izin Android asli baru muncul bila pengguna menekan "Beri izin".
+     */
+    private fun permGate(title: String, what: String, why: String, onGo: () -> Unit) {
+        if (permGateView != null) return
+        fun close() {
+            permGateView?.let {
+                try {
+                    wm.removeView(it)
+                } catch (e: Exception) {
+                }
+            }
+            permGateView = null
+        }
+        fun chip(label: String, fill: Int, textColor: Int, onTap: () -> Unit) = TextView(c).apply {
+            text = label
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(textColor)
+            background = Ui.round(fill, dp(14))
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            setOnClickListener { onTap() }
+        }
+        val scrim = FrameLayout(c).apply { setBackgroundColor(0x66000000) }
+        val card = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.clay(c, P.surface, dp(22), 5f)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            isClickable = true
+            addView(TextView(c).apply {
+                text = title
+                textSize = 17f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(P.on)
+            })
+            addView(TextView(c).apply {
+                text = what
+                textSize = 13f
+                setTextColor(P.muted)
+                setPadding(0, dp(6), 0, dp(8))
+            })
+            // keterangan yang disorot: manfaat memberi izin sekarang
+            addView(TextView(c).apply {
+                text = why
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Ui.onAccent(accent))
+                background = Ui.round(accent, dp(12))
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(14) })
+            addView(LinearLayout(c).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                addView(chip("Nanti", P.field, P.on) { close() })
+                addView(chip("Beri izin", accent, Ui.onAccent(accent)) {
+                    close()
+                    onGo()
+                }, LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(10) })
+            })
+        }
+        scrim.addView(card, FrameLayout.LayoutParams(minOf(resources.displayMetrics.widthPixels - dp(48), dp(320)), WRAP, Gravity.CENTER))
+        scrim.setOnClickListener { close() }
+        val lp = WindowManager.LayoutParams(
+            MATCH, MATCH, ovType,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or OVERLAY_FLAGS,
+            PixelFormat.TRANSLUCENT
+        )
+        try {
+            wm.addView(scrim, lp)
+            permGateView = scrim
+        } catch (e: Exception) {
+            Diag.add(c, "dialog izin gagal dibuat: ${e.javaClass.simpleName}")
+            onGo()
+        }
+    }
+
+    /** Minta izin mirror (tangkap layar) lewat layar transparan. Dipanggil dari dialog izin flooww (permGate). */
     private fun requestProjection() {
         toast("Izinkan tangkap layar")
         try {
@@ -680,7 +770,7 @@ class FloatService : Service() {
             hidePanel()
             osk.hide()
             hideReadBox()
-            listOf<View?>(selector, target, bubble, lockView).forEach { v ->
+            listOf<View?>(selector, target, bubble, lockView, permGateView).forEach { v ->
                 v?.let {
                     try {
                         wm.removeView(it)
@@ -5182,6 +5272,14 @@ class FloatService : Service() {
 
     /** Minta izin akses foto lewat layar transparan kecil. Hanya dipanggil saat Galeri mengambang dibuka. */
     private fun askMediaPerm() {
+        permGate(
+            "Izin foto belum aktif",
+            "Galeri mengambang butuh akses foto.",
+            "Bila izin diberikan sekarang, foto di HP bisa terdeteksi dan tampil di Galeri flooww."
+        ) { askMediaPermNow() }
+    }
+
+    private fun askMediaPermNow() {
         try {
             startActivity(
                 Intent(c, MediaPermActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -5328,15 +5426,9 @@ class FloatService : Service() {
         val mirNote = note("")
         fun showMir() {
             mirNote.text = if (grab?.active == true) "Izin mirror: SUDAH diberikan. Screenshot, OCR, Tanya AI, dan Answer bisa dipakai."
-            else "Izin mirror: BELUM diberikan. Screenshot, OCR, Tanya AI, dan Answer butuh izin ini."
+            else "Izin mirror: BELUM diberikan. Screenshot, OCR, Tanya AI, dan Answer butuh izin ini. Dialog izin muncul sendiri saat Anda menekan tile-nya."
         }
         showMir()
-        col.addView(Ui.button(c, "Minta izin mirror", true) {
-            if (grab?.active == true) { showMir(); toast("Izin mirror sudah aktif"); return@button }
-            requestProjection()
-            ui.postDelayed({ showMir() }, 2500)
-            ui.postDelayed({ showMir() }, 6000)
-        })
         col.addView(mirNote)
 
         col.addView(head("Peringatan rekam"))
