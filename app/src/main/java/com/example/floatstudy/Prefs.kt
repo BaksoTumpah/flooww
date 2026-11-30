@@ -134,6 +134,13 @@ object Prefs {
 
     // ---------- peringatan rekam: bubble merah berkedip bila kamera atau mikrofon dipakai aplikasi lain ----------
 
+    /** Notifikasi bila ada versi baru flooww (dicek berkala selama bubble menyala). */
+    fun updateNotify(c: Context): Boolean = sp(c).getBoolean("updNotify", true)
+
+    fun setUpdateNotify(c: Context, on: Boolean) {
+        sp(c).edit().putBoolean("updNotify", on).apply()
+    }
+
     fun recAlert(c: Context): Boolean = sp(c).getBoolean("recAlert", true)
 
     fun setRecAlert(c: Context, on: Boolean) {

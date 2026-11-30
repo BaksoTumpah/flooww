@@ -664,6 +664,7 @@ class FloatService : Service() {
         if (camInit) cam.stop()
         stopRec()
         if (rsOn) stopRekamSoal(true)
+        ui.removeCallbacks(updCheck)
         closeAnswer()
         Diag.add(this, "bubble dimatikan, aksesibilitas masih aktif: ${ClickService.instance != null}")
         hideAppPicker()
@@ -1331,6 +1332,7 @@ class FloatService : Service() {
         bubbleLp = lp
         applyBubble()
         startRec()
+        scheduleUpdateCheck()
     }
 
     /**
@@ -1888,6 +1890,53 @@ class FloatService : Service() {
         else if (!on) toast("Live translate mati")
     }
 
+    // ---------- Pemberitahuan versi baru ----------
+
+    private val updCheck = Runnable { checkUpdateNotify() }
+
+    /** Cek versi baru tak lama setelah bubble menyala, lalu tiap 6 jam selama bubble hidup. */
+    private fun scheduleUpdateCheck(delayMs: Long = 90_000L) {
+        ui.removeCallbacks(updCheck)
+        ui.postDelayed(updCheck, delayMs)
+    }
+
+    private fun checkUpdateNotify() {
+        scheduleUpdateCheck(6 * 3600_000L)
+        if (!Prefs.updateNotify(c)) return
+        Thread {
+            try {
+                val info = Updater.fetch(c)
+                if (info.version <= BuildConfig.VERSION_CODE) return@Thread
+                // lisensi tidak mencakup versi baru: pembaruan butuh lisensi baru, jadi tidak ditawarkan lewat notifikasi
+                val li = License.info(c)
+                if (!BuildConfig.IS_UJI && li != null && li.maxVersion in 1 until info.version) return@Thread
+                val sp = Prefs.sp(c)
+                val lastV = sp.getInt("updNotifV", 0)
+                val lastT = sp.getLong("updNotifT", 0L)
+                val now = System.currentTimeMillis()
+                // sekali untuk tiap versi baru; bila belum diperbarui, diingatkan lagi paling cepat tiap 24 jam
+                if (lastV == info.version && now - lastT < 24 * 3600_000L) return@Thread
+                sp.edit().putInt("updNotifV", info.version).putLong("updNotifT", now).apply()
+                val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                nm.createNotificationChannel(NotificationChannel("update_new", "Versi baru flooww", NotificationManager.IMPORTANCE_DEFAULT))
+                val open = Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                val pi = android.app.PendingIntent.getActivity(
+                    c, 8, open, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                val name = if (BuildConfig.IS_UJI) "flooww uji" else "flooww"
+                val n = android.app.Notification.Builder(c, "update_new")
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("Update $name tersedia: versi ${info.version}")
+                    .setContentText("Ketuk untuk memperbarui sekarang. Terpasang: ${BuildConfig.VERSION_NAME}.")
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build()
+                nm.notify(9, n)
+            } catch (e: Exception) {
+            }
+        }.start()
+    }
+
     // ---------- Rekam soal: baca layar terus, catat soal dan pilihan saja, simpan ke .txt saat dimatikan ----------
 
     /** Satu soal: nomor di layar (bila ada), baris-barisnya (dijaga urut), penanda gambar, dan berkas tangkapan layar gambarnya. */
@@ -2086,57 +2135,128 @@ class FloatService : Service() {
         return out.sortedWith(compareBy({ it.first.top }, { it.first.left }))
     }
 
+    private class RsLine(val r: Rect, val t: String, val head: Boolean)
+
+    /** Pilihan jawaban: huruf A-E diikuti titik/kurung/titik dua, atau huruf kapital lalu spasi dan teks ("A Jakarta"). Hasil: huruf dan teksnya. */
+    private val RS_OPT_RE = Regex("^\\s*[\\(\\[]?([A-Ea-e])(?:\\s*[\\.\\)\\]:]\\s*|\\s+)(\\S.*)?$")
+
+    private fun rsOptOf(t: String): Pair<Char, String>? {
+        val m = RS_OPT_RE.find(t) ?: return null
+        val ch = m.groupValues[1][0]
+        val rest = m.groupValues[2]
+        val punct = Regex("^\\s*[\\(\\[]?[A-Ea-e]\\s*[\\.\\)\\]:]").containsMatchIn(t)
+        // tanpa tanda baca hanya huruf kapital yang dihitung ("A Jakarta"), supaya kata "a ..." biasa tidak salah dikira pilihan
+        if (!punct && !ch.isUpperCase()) return null
+        return ch.uppercaseChar() to rest
+    }
+
     /** Baris pendek bukan pilihan/nomor/rumus (tombol, tab, menu): bukan bagian soal. */
     private fun rsIsChrome(l: String): Boolean {
         val s = l.trim()
         if (s.split(Regex("\\s+")).size > 2) return false
-        if (ANS_OPT_RE.containsMatchIn(s) || ANS_QNO_RE.containsMatchIn(s)) return false
+        if (rsOptOf(s) != null || ANS_QNO_RE.containsMatchIn(s)) return false
         if (Regex("(?i)^(benar|salah|ya|tidak|true|false)$").matches(s)) return false
         if (s.any { it.isDigit() || it in "=+-−×÷^√%°/<>≤≥∠π()" }) return false
         return true
     }
 
-    private fun rsMedianH(lines: List<Pair<Rect, String>>): Int {
-        val hs = lines.map { it.first.height() }.filter { it > 0 }.sorted()
+    private fun rsMedianH(lines: List<RsLine>): Int {
+        val hs = lines.map { it.r.height() }.filter { it > 0 }.sorted()
         return if (hs.isEmpty()) 40 else hs[hs.size / 2]
     }
 
+    /** Baris sejalur dengan kolom soal (bukan menu samping atau daftar nomor): tumpang tindih mendatar minimal separuh lebarnya. */
+    private fun rsOnCol(l: RsLine, cl: Int, cr: Int): Boolean {
+        val ov = minOf(l.r.right, cr) - maxOf(l.r.left, cl)
+        return ov > 0 && ov * 2 >= minOf(l.r.width(), cr - cl)
+    }
+
+    /** Indeks pilihan A, B, C, ... (huruf naik berurutan, dari atas ke bawah). Kosong bila kurang dari dua. */
+    private fun rsFindOpts(lines: List<RsLine>): List<Int> {
+        val idx = ArrayList<Int>()
+        var last = '@'
+        for ((i, l) in lines.withIndex()) {
+            if (l.head) continue
+            val ch = rsOptOf(l.t)?.first ?: continue
+            if (idx.isEmpty()) {
+                if (ch > 'C') continue
+            } else if (ch <= last) continue
+            idx.add(i)
+            last = ch
+        }
+        return if (idx.size >= 2) idx else emptyList()
+    }
+
     /**
-     * Inti satu soal dari baris-baris layar (sudah tanpa header): bila ada pilihan A-E, dari awal kalimat soal di atas pilihan
-     * pertama sampai pilihan terakhir (beserta lanjutan barisnya). Tanpa pilihan: satu paragraf terbaik (yang bertanda tanya/titik-titik
-     * atau paling panjang). Kelompok teks dipisahkan oleh celah vertikal; yang terpisah jauh dari soal (menu, tombol, iklan) dibuang.
+     * Inti satu soal dari baris-baris layar (header dan tombol ikut, bertanda head, sebagai pembatas).
+     * Dengan pilihan: dari kalimat soal di atas pilihan pertama (naik sampai bertemu header/tombol atau celah sangat besar,
+     * gambar di tengah soal tidak memotong) sampai pilihan terakhir beserta lanjutan barisnya. Hanya baris sekolom dengan pilihan.
+     * Tanpa pilihan: satu paragraf terbaik (bertanda tanya atau titik-titik, atau paling panjang) di kolom teks utama.
      */
-    private fun rsCore(lines: List<Pair<Rect, String>>): List<String>? {
-        if (lines.isEmpty()) return null
-        val mh = rsMedianH(lines)
-        val opts = ansFindOptions(lines)
+    private fun rsCore(all: List<RsLine>): List<String>? {
+        if (all.isEmpty()) return null
+        val mh = rsMedianH(all)
+        val opts = rsFindOpts(all)
         if (opts.size >= 2) {
-            var s = opts[0].idx
-            while (s > 0 && lines[s].first.top - lines[s - 1].first.bottom <= mh * 2.2) s--
-            var e = opts.last().idx
+            var cl = Int.MAX_VALUE
+            var cr = 0
+            for (i in opts) { cl = minOf(cl, all[i].r.left); cr = maxOf(cr, all[i].r.right) }
+            val first = opts.first()
+            val lastO = opts.last()
+            // ke atas dari pilihan pertama
+            val up = ArrayList<RsLine>()
+            var ref = all[first].r.top
+            for (i in first - 1 downTo 0) {
+                val l = all[i]
+                if (!rsOnCol(l, cl, cr)) continue
+                if (l.head) break
+                if (ref - l.r.bottom > mh * 6) break
+                up.add(l)
+                ref = l.r.top
+            }
+            up.reverse()
+            val body = ArrayList<RsLine>(up)
+            for (i in first..lastO) if (!all[i].head && rsOnCol(all[i], cl, cr)) body.add(all[i])
+            // lanjutan baris pilihan terakhir (pilihan panjang yang terbungkus)
             var extra = 0
-            while (e + 1 < lines.size && extra < 3 && lines[e + 1].first.top - lines[e].first.bottom <= mh * 1.2 &&
-                !ANS_OPT_RE.containsMatchIn(lines[e + 1].second)) { e++; extra++ }
-            val ls = lines.subList(s, e + 1).map { it.second }
+            var prev = all[lastO].r.bottom
+            for (i in lastO + 1 until all.size) {
+                val l = all[i]
+                if (!rsOnCol(l, cl, cr)) continue
+                if (l.head || extra >= 4 || l.r.top - prev > mh * 1.5 || rsOptOf(l.t) != null) break
+                body.add(l)
+                prev = l.r.bottom
+                extra++
+            }
+            val ls = body.map { it.t }
             return if (ls.joinToString(" ").split(Regex("\\s+")).size >= 6) ls else null
         }
-        // tanpa pilihan: kelompok paragraf
-        val groups = ArrayList<MutableList<Pair<Rect, String>>>()
-        for (l in lines) {
-            val g = groups.lastOrNull()
-            if (g != null && l.first.top - g.last().first.bottom <= mh * 2.2) g.add(l) else groups.add(mutableListOf(l))
+        // tanpa pilihan: kolom utama = kolom baris terpanjang
+        val nonHead = all.filter { !it.head }
+        val big = nonHead.maxByOrNull { it.t.length } ?: return null
+        val cl = big.r.left
+        val cr = big.r.right
+        val groups = ArrayList<MutableList<RsLine>>()
+        var cur: MutableList<RsLine>? = null
+        var prevB = 0
+        for (l in all) {
+            if (!rsOnCol(l, cl, cr)) continue
+            if (l.head || (cur != null && l.r.top - prevB > mh * 6)) { cur = null; if (l.head) continue }
+            if (cur == null) { cur = mutableListOf(); groups.add(cur) }
+            cur.add(l)
+            prevB = l.r.bottom
         }
-        var best: List<Pair<Rect, String>>? = null
+        var best: List<RsLine>? = null
         var bestScore = 0
         for (g in groups) {
-            val t = g.joinToString(" ") { it.second }
+            val t = g.joinToString(" ") { it.t }
             val w = t.split(Regex("\\s+")).size
             if (w < 8) continue
             val cue = t.contains('?') || t.contains("...") || t.trim().endsWith(":")
             val sc = w + if (cue) 25 else 0
             if (sc > bestScore) { bestScore = sc; best = g }
         }
-        return best?.map { it.second }
+        return best?.map { it.t }
     }
 
     private val RS_IMG_RE = Regex(
@@ -2156,9 +2276,12 @@ class FloatService : Service() {
         val imgNode = inBody.any { RS_IMG_LINE_RE.matches(it.second.trim()) || it.second.contains("Gambar opsi", true) }
         // potongan sebaris digabung (huruf pilihan terpisah dari teksnya)
         val merged = rsJoinLetters(inBody)
-        val lines = merged.filter { !Prefs.isHeaderLine(it.second) && !rsIsChrome(it.second) || RS_IMG_LINE_RE.matches(it.second.trim()) }
-            .map { it.first to it.second.replace(Regex("^(soal|pertanyaan|question)\\s*(no\\.?\\s*)?\\d{1,3}\\s*[:.)\\-]\\s*", RegexOption.IGNORE_CASE), "") }
-        if (lines.isEmpty()) return emptyList()
+        val pre = Regex("^(soal|pertanyaan|question)\\s*(no\\.?\\s*)?\\d{1,3}\\s*[:.)\\-]\\s*", RegexOption.IGNORE_CASE)
+        val all = merged.map { (r, t) ->
+            val isImgLine = RS_IMG_LINE_RE.matches(t.trim())
+            RsLine(r, t.replace(pre, ""), !isImgLine && (Prefs.isHeaderLine(t) || rsIsChrome(t)))
+        }
+        if (all.none { !it.head }) return emptyList()
         val out = ArrayList<Triple<Int?, List<String>, Boolean>>()
         fun add(no: Int?, ls: List<String>) {
             val body = ls.filter { !RS_IMG_LINE_RE.matches(it.trim()) }
@@ -2166,14 +2289,16 @@ class FloatService : Service() {
             val img = imgNode || RS_IMG_RE.containsMatchIn(body.joinToString(" "))
             out.add(Triple(no, body, img))
         }
-        if (ansIsMulti(lines)) {
-            val qs = ansFindQuestions(lines)
+        val bodyOnly = all.filter { !it.head }.map { it.r to it.t }
+        if (ansIsMulti(bodyOnly)) {
+            val qs = ansFindQuestions(bodyOnly)
             for ((i, q) in qs.withIndex()) {
-                val end = if (i + 1 < qs.size) qs[i + 1].idx else lines.size
-                rsCore(lines.subList(q.idx, end))?.let { add(q.no, it) }
+                val top = bodyOnly[q.idx].first.top
+                val bottom = if (i + 1 < qs.size) bodyOnly[qs[i + 1].idx].first.top else Int.MAX_VALUE
+                rsCore(all.filter { it.r.top >= top && it.r.top < bottom })?.let { add(q.no, it) }
             }
         } else {
-            rsCore(lines)?.let { add(titleNo, it) }
+            rsCore(all)?.let { add(titleNo, it) }
         }
         return out
     }
@@ -3677,7 +3802,35 @@ class FloatService : Service() {
     private var curAiTarget = 0
     private var aiImgCount = 0 // gambar yang sudah dikirim di percakapan Duck.ai saat ini
 
-    private fun askWebGo(hasImg: Boolean, prompt: String, forceTarget: Int? = null, canFallback: Boolean = true) {
+    private var webDead = false
+    private var lastAiUse = 0L
+
+    /** Buang WebView AI yang mati/basi (putih): dibuat ulang bersih saat dibutuhkan berikutnya. */
+    private fun rebuildWeb(why: String) {
+        Diag.add(c, "Browser AI dibuat ulang: $why")
+        val old = toolViews.remove(M_BROWSER)
+        try {
+            (old?.parent as? android.view.ViewGroup)?.removeView(old)
+        } catch (e: Exception) {
+        }
+        try {
+            web?.stopLoading()
+            web?.destroy()
+        } catch (e: Exception) {
+        }
+        web = null
+        webDead = false
+        aiUsed = false
+        aiImgCount = 0
+        pendingFillLoad = false
+    }
+
+    private fun askWebGo(hasImg: Boolean, prompt: String, forceTarget: Int? = null, canFallback: Boolean = true, retried: Boolean = false) {
+        val nowT = android.os.SystemClock.elapsedRealtime()
+        if (web != null && (webDead || (aiUsed && nowT - lastAiUse > 15 * 60_000L))) {
+            rebuildWeb(if (webDead) "proses browser mati" else "lama tidak dipakai")
+        }
+        lastAiUse = nowT
         val chosen = Prefs.aiTarget(c)
         val target = forceTarget ?: effectiveAi(chosen)
         val gen = ++aiWatchGen
@@ -3734,6 +3887,16 @@ class FloatService : Service() {
             }
         }
         if (canFallback) watchAiLimit(target, hasImg, prompt, gen)
+        // halaman AI tidak pernah siap (putih/macet): buat ulang browser dan kirim ulang sekali
+        if (!retried) {
+            ui.postDelayed({
+                if (gen == aiWatchGen && (pendingFillLoad || pendingPrompt != null || (hasImg && pendingB64 != null && !attachDone))) {
+                    rebuildWeb("halaman AI tidak siap")
+                    toast("Halaman AI macet, memuat ulang…")
+                    askWebGo(hasImg, prompt, forceTarget, canFallback, true)
+                }
+            }, 20000L)
+        }
     }
 
     private fun refreshAttach() {
@@ -4024,6 +4187,7 @@ class FloatService : Service() {
     private fun openTool(id: Int) {
         val root = ensurePanel()
         val content = panelContent ?: return
+        if (id == M_BROWSER && webDead) rebuildWeb("proses browser mati")
         if (toolViews[id] == null) {
             val v = buildTool(id)
             toolViews[id] = v
@@ -4566,7 +4730,8 @@ class FloatService : Service() {
                 override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
                     // HP berRAM kecil menutup proses halaman: jangan biarkan flooww ikut mati, dan jangan diam saja
                     Diag.add(c, "Proses browser ditutup sistem (kehabisan memori=${detail?.didCrash() == false})")
-                    toast("Browser kehabisan memori. Tutup jendela lalu buka lagi, atau pakai mode Kirim teks.")
+                    webDead = true
+                    toast("Browser AI mati, akan dimuat ulang saat dipakai lagi.")
                     return true
                 }
 
@@ -5180,6 +5345,10 @@ class FloatService : Service() {
             startRec()
         })
         col.addView(note("Bubble berubah merah, berkedip pelan, dan bergetar sekali bila kamera atau mikrofon mulai dipakai aplikasi lain. Bisa dihidupkan/dimatikan lewat gestur bubble (pilih \"Deteksi rekam\" di pengaturan aplikasi). Tidak tahu aplikasi mana, dan rekam layar tidak bisa dideteksi. Panggilan suara juga dihitung."))
+
+        col.addView(head("Notifikasi versi baru"))
+        col.addView(chips(listOf("Nyala", "Mati"), 2, { setOf(if (Prefs.updateNotify(c)) 0 else 1) }) { Prefs.setUpdateNotify(c, it == 0) })
+        col.addView(note("Muncul notifikasi bila ada versi baru flooww (dicek tiap beberapa jam selama bubble menyala). Ketuk notifikasi untuk memperbarui. Diingatkan lagi paling cepat tiap 24 jam sampai diperbarui."))
 
         col.addView(head("Hemat kuota foto"))
         col.addView(chips(listOf("Teks + foto", "Teks saja (hemat)"), 2, { setOf(if (Prefs.dataSaver(c)) 1 else 0) }) { Prefs.setDataSaver(c, it == 1) })
