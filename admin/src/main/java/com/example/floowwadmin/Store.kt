@@ -216,7 +216,12 @@ object Store {
         return try {
             var pin = newPin()
             var tries = 0
-            while (fb(c, "GET", "/pin/$pin").second.trim() != "null") {
+            while (true) {
+                val (gc, gt) = fb(c, "GET", "/pin/$pin")
+                if (gc == 401 || gc == 403) return null to "Ditolak ($gc). Rahasia database tidak berlaku atau salah: ${gt.take(120)}"
+                if (gc == 404) return null to "Alamat database tidak ditemukan (404). Periksa alamat di tab Lainnya."
+                if (gc !in 200..299) return null to "Server menjawab $gc: ${gt.take(120)}"
+                if (gt.trim() == "null") break
                 pin = newPin()
                 if (++tries > 8) return null to "Gagal membuat PIN unik."
             }

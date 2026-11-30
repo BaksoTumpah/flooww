@@ -82,6 +82,7 @@ object Prefs {
     /** Catat soal dan jawaban AI. Jawaban boleh kosong (AI tidak menjawab): yang dicatat soalnya saja. Soal kosong tidak dicatat. */
     fun addHistory(c: Context, src: String, q: String, a: String) {
         if (q.isBlank() && a.isBlank()) return
+        if (a.isBlank() && q != "(gambar)" && !looksLikeQuestion(q)) return
         setHistory(c, listOf(Hist(System.currentTimeMillis(), src, q.trim(), a.trim())) + history(c))
     }
 
@@ -96,8 +97,26 @@ object Prefs {
         // tombol navigasi
         Regex("^(kembali|lanjut|lanjutkan|selanjutnya|sebelumnya|next|previous|prev|back|submit|kirim|selesai|simpan|tutup|menu|daftar soal|tandai|ragu-ragu|akhiri|mulai|keluar|home)$", RegexOption.IGNORE_CASE),
         Regex("^\\d{1,3}\\s*%$"),
-        Regex("^\\d{1,3}$")
+        Regex("^\\d{1,3}$"),
+        // bilah browser dan alamat web
+        Regex("^(aktifkan/nonaktifkan )?brave (shields|rewards).*$", RegexOption.IGNORE_CASE),
+        Regex("^kelola brave .*$", RegexOption.IGNORE_CASE),
+        Regex("^(https?://)?[\\w-]+(\\.[\\w-]+)+(/\\S*)?$", RegexOption.IGNORE_CASE),
+        // header halaman ujian
+        Regex("^jenis soal\\b.*$", RegexOption.IGNORE_CASE),
+        Regex("^(daftar soal|sisa waktu|soal nomor\\s*\\d*|pilihan ganda( kompleks)?|benar salah|pernyataan benar salah|tampilan soal|petunjuk)$", RegexOption.IGNORE_CASE),
+        Regex("^.{2,60}\\s[·•|]\\s(x|xi|xii|vii|viii|ix|[1-9][0-2]?)\\s?[a-z0-9 ]{0,4}$", RegexOption.IGNORE_CASE),
+        Regex("^(sas|pas|pts|uts|uas|ulangan|ujian|penilaian)\\b[\\w\\s-]{0,30}$", RegexOption.IGNORE_CASE),
+        // judul halaman huruf besar semua (mis. PENDIDIKAN PANCASILA); huruf pilihan tunggal (A, B) tidak ikut
+        Regex("^[A-Z]{3,}( [A-Z0-9./&-]+)+$")
     )
+
+    /** Baris header/tombol/alamat web yang bukan bagian soal. */
+    fun isHeaderLine(l: String): Boolean = HEAD_LINES.any { it.matches(l.trim()) }
+
+    /** Teks layar yang tidak mirip soal sama sekali (layar beranda, daftar aplikasi): tidak dicatat. Perlu minimal satu baris berkalimat. */
+    fun looksLikeQuestion(clean: String): Boolean =
+        clean.split('\n').any { l -> l.trim().split(Regex("\\s+")).size >= 4 }
 
     /**
      * Ambil isi soalnya saja dari teks layar: buang baris header dan tombol (Soal 3 dari 20, jam, sisa waktu, Lanjut, ...),
@@ -267,6 +286,13 @@ object Prefs {
     /** Chat dan Auto Jawab dihapus: pilihan gestur lama digeser ke urutan baru (yang menunjuk fitur terhapus jadi "Tidak ada"). */
     private fun migrateGestures(c: Context) {
         val sp = sp(c)
+        if (sp.getBoolean("gmig4", false) && !sp.getBoolean("gmig5", false)) {
+            // tile Rekam soal (id 15) menambah satu pilihan: "Deteksi rekam" pindah dari 17 ke 18
+            val e5 = sp.edit()
+            for (k in gestureKeys) if (sp.getInt(k, -1) == 17) e5.putInt(k, 18)
+            e5.putBoolean("gmig5", true).apply()
+            return
+        }
         if (sp.getBoolean("gmig4", false)) return
         if (sp.getBoolean("gmig3", false)) {
             // daftar sekarang memuat semua alat; "Matikan bubble" lama (12) pindah ke 14
@@ -292,7 +318,7 @@ object Prefs {
             if (v == 12) v = 14
             e.putInt(k, v)
         }
-        e.putBoolean("gmig2", true).putBoolean("gmig3", true).putBoolean("gmig4", true).apply()
+        e.putBoolean("gmig2", true).putBoolean("gmig3", true).putBoolean("gmig4", true).putBoolean("gmig5", true).apply()
     }
 
     fun setGesture(c: Context, g: Int, v: Int) {
@@ -309,7 +335,7 @@ object Prefs {
     /** Nama semua tile menu bubble, urutannya sama dengan indeks di FloatService. */
     val MENU_NAMES = listOf(
         "Tanya AI", "Salin", "Terjemah", "Screenshot", "Browser",
-        "Kalkulator", "Auto Clicker", "Apps", "Catatan", "Galeri", "Live", "OCR", "Matikan", "Kamera", "Answer"
+        "Kalkulator", "Auto Clicker", "Apps", "Catatan", "Galeri", "Live", "OCR", "Matikan", "Kamera", "Answer", "Rekam soal"
     )
 
     /** Id tile Matikan (selalu tampil). Tile baru ditambah di belakang dan disisipkan sebelum Matikan di urutan. */
@@ -318,8 +344,8 @@ object Prefs {
     /** Id semua tile yang bisa disembunyikan (semua kecuali Matikan), sesuai urutan MENU_NAMES. */
     val TILE_IDS: List<Int> get() = MENU_NAMES.indices.filter { it != OFF_ID }
 
-    /** Urutan bawaan tile di menu bubble (id tile = indeks MENU_NAMES), dari kiri atas: OCR, Tanya AI, Answer, Browser, Live, Salin, Terjemah, Kalkulator, Catatan, Screenshot, Galeri, Kamera, Apps, Auto Clicker, Matikan. */
-    val MENU_DEF_ORDER = listOf(11, 0, 14, 4, 10, 1, 2, 5, 8, 3, 9, 13, 7, 6, 12)
+    /** Urutan bawaan tile di menu bubble (id tile = indeks MENU_NAMES), dari kiri atas: OCR, Tanya AI, Answer, Browser, Live, Salin, Terjemah, Kalkulator, Catatan, Rekam soal, Screenshot, Galeri, Kamera, Apps, Auto Clicker, Matikan. */
+    val MENU_DEF_ORDER = listOf(11, 0, 14, 4, 10, 1, 2, 5, 8, 15, 3, 9, 13, 7, 6, 12)
 
     /** Urutan tile yang dipilih pengguna. Id tidak dikenal dibuang, tile yang belum tercatat ditambahkan di akhir sesuai urutan bawaan. */
     fun menuOrder(c: Context): List<Int> {
@@ -329,9 +355,16 @@ object Prefs {
             .filter { it in MENU_NAMES.indices }.distinct()
         val missing = MENU_DEF_ORDER.filter { it !in saved }
         // tile baru (mis. Kamera) disisipkan sebelum Matikan agar Matikan tetap di ujung
-        val off = saved.indexOf(OFF_ID)
-        return if (off >= 0 && missing.isNotEmpty()) saved.take(off) + missing.filter { it != OFF_ID } + saved.drop(off)
-        else saved + missing
+        // Rekam soal selalu disisipkan tepat setelah Catatan (bila Catatan ada di urutan tersimpan)
+        val res = saved.toMutableList()
+        val afterNote = res.indexOf(8)
+        val rest = if (15 in missing && 15 !in res && afterNote >= 0) {
+            res.add(afterNote + 1, 15)
+            missing.filter { it != 15 }
+        } else missing
+        val off = res.indexOf(OFF_ID)
+        return if (off >= 0 && rest.isNotEmpty()) res.take(off) + rest.filter { it != OFF_ID } + res.drop(off)
+        else res + rest
     }
 
     /** Posisi dan ukuran terakhir kotak OCR: x, y, lebar, tinggi dalam piksel. Null bila belum pernah diatur. */

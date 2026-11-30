@@ -238,15 +238,22 @@ object Ui {
         val boxes = ArrayList<TextView>()
         val row = android.widget.LinearLayout(c).apply { orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         for (i in 0 until 6) {
+            if (i == 3) row.addView(TextView(c).apply {
+                text = "–"
+                textSize = 22f
+                gravity = Gravity.CENTER
+                setTextColor(p.muted)
+            }, android.widget.LinearLayout.LayoutParams(dp(c, 14f), dp(c, 58f)))
             val t = TextView(c).apply {
-                textSize = 24f
+                textSize = 28f
                 typeface = Typeface.MONOSPACE
                 setTypeface(typeface, Typeface.BOLD)
                 gravity = Gravity.CENTER
                 setTextColor(p.on)
+                includeFontPadding = false
             }
             boxes.add(t)
-            row.addView(t, android.widget.LinearLayout.LayoutParams(0, dp(c, 52f), 1f).apply { setMargins(dp(c, 3f), 0, dp(c, 3f), 0) })
+            row.addView(t, android.widget.LinearLayout.LayoutParams(0, dp(c, 58f), 1f).apply { setMargins(dp(c, 3f), 0, dp(c, 3f), 0) })
         }
         val edit = EditText(c).apply {
             background = null
@@ -264,13 +271,27 @@ object Ui {
             )
             contentDescription = "PIN 6 karakter"
         }
+        var lastLen = 0
         fun paint() {
             val s = edit.text.toString()
             boxes.forEachIndexed { i, t ->
-                t.text = if (i < s.length) s[i].toString() else ""
-                val active = i == minOf(s.length, 5) && edit.hasFocus()
-                t.background = if (active) round(p.field, dp(c, 12f), accent, dp(c, 2f)) else dent(c, p.field, dp(c, 12f))
+                val filled = i < s.length
+                val active = i == minOf(s.length, 5) && edit.hasFocus() && !(filled && s.length == 6)
+                t.text = if (filled) s[i].toString() else if (active) "_" else "·"
+                t.setTextColor(if (filled) p.on else if (active) accent else p.muted)
+                t.background = when {
+                    filled -> round(withAlpha(accent, 0.16f), dp(c, 14f), accent, dp(c, 2f))
+                    active -> round(p.field, dp(c, 14f), accent, dp(c, 3f))
+                    else -> dent(c, p.field, dp(c, 14f))
+                }
+                // kotak yang baru terisi membesar sebentar
+                if (filled && i == s.length - 1 && s.length > lastLen) {
+                    t.scaleX = 0.8f
+                    t.scaleY = 0.8f
+                    t.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                }
             }
+            lastLen = s.length
         }
         edit.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) {}
@@ -284,7 +305,7 @@ object Ui {
         paint()
         val box = android.widget.FrameLayout(c).apply {
             addView(row, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(edit, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 52f)))
+            addView(edit, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 58f)))
         }
         return box to edit
     }

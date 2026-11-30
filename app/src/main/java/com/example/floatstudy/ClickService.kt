@@ -26,6 +26,9 @@ class ClickService : AccessibilityService() {
         @Volatile
         var onScroll: ((Int, Boolean) -> Unit)? = null
 
+        /** Nama paket aplikasi di jendela aktif (null bila layanan belum aktif). */
+        fun activePkg(): String? = try { instance?.rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null }
+
         /** Terjemahan langsung layar (Inggris ke Indonesia). Lihat LiveTranslator. */
         fun liveActive(): Boolean = instance?.live?.active == true
 

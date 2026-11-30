@@ -85,17 +85,18 @@ class FloatService : Service() {
         private const val M_OFF = 12
         private const val M_CAM = 13
         private const val M_ANS = 14
-        private const val M_SET = 15 // panel pengaturan (bukan tile menu)
+        private const val M_REC = 15
+        private const val M_SET = 16 // panel pengaturan (bukan tile menu)
 
         private val NAMES = listOf(
             "Tanya AI", "Salin", "Terjemah", "Screenshot", "Browser",
-            "Kalkulator", "Auto Clicker", "Apps", "Catatan", "Galeri", "Live", "OCR", "Matikan", "Kamera", "Answer", "Pengaturan"
+            "Kalkulator", "Auto Clicker", "Apps", "Catatan", "Galeri", "Live", "OCR", "Matikan", "Kamera", "Answer", "Rekam soal", "Pengaturan"
         )
         private val ICONS = intArrayOf(
             R.drawable.ic_ask, R.drawable.ic_copy, R.drawable.ic_translate, R.drawable.ic_shot,
             R.drawable.ic_browser, R.drawable.ic_calc, R.drawable.ic_touch,
             R.drawable.ic_apps, R.drawable.ic_note, R.drawable.ic_image, R.drawable.ic_live, R.drawable.ic_read, R.drawable.ic_power,
-            R.drawable.ic_camera, R.drawable.ic_answer, R.drawable.ic_settings
+            R.drawable.ic_camera, R.drawable.ic_answer, R.drawable.ic_recq, R.drawable.ic_settings
         )
 
         // alat yang mengambil soal dari layar: lingkaran pilih area muncul dulu, jendela sesudahnya
@@ -662,6 +663,7 @@ class FloatService : Service() {
         onCamPerm = null
         if (camInit) cam.stop()
         stopRec()
+        if (rsOn) stopRekamSoal(true)
         closeAnswer()
         Diag.add(this, "bubble dimatikan, aksesibilitas masih aktif: ${ClickService.instance != null}")
         hideAppPicker()
@@ -1611,7 +1613,7 @@ class FloatService : Service() {
             }
             chunk.forEach { i ->
                 // tombol Live disorot (warna aksen penuh) selama terjemahan langsung menyala, normal bila mati
-                val liveOn = i == M_LIVE && ClickService.liveActive()
+                val liveOn = (i == M_LIVE && ClickService.liveActive()) || (i == M_REC && rsOn)
                 val icon = ImageView(c).apply {
                     setImageResource(ICONS[i])
                     setColorFilter(if (liveOn) Ui.onAccent(accent) else accent)
@@ -1622,7 +1624,7 @@ class FloatService : Service() {
                     )
                 }
                 val name = TextView(c).apply {
-                    text = if (liveOn) "Live aktif" else NAMES[i]
+                    text = if (liveOn) (if (i == M_REC) "Rekam " + rsItems.size else "Live aktif") else NAMES[i]
                     gravity = Gravity.CENTER
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
@@ -1878,6 +1880,205 @@ class FloatService : Service() {
         val ok = ClickService.setLive(on) { m -> ui.post { toast(m) } }
         if (!ok) toast("Aktifkan layanan aksesibilitas flooww dulu di Pengaturan")
         else if (!on) toast("Live translate mati")
+    }
+
+    // ---------- Rekam soal: baca layar terus, catat soal dan pilihan saja, simpan ke .txt saat dimatikan ----------
+
+    private class RsItem(var no: Int?, var text: String)
+
+    private var rsOn = false
+    private val rsItems = ArrayList<RsItem>()
+    private var rsFp = ""
+    private var rsLastOcr = 0L
+    private var rsGen = 0
+    private var rsStart = 0L
+
+    private fun rsDraftFile() = File(filesDir, "rekam-soal-draft.txt")
+
+    private fun toggleRekamSoal() {
+        if (rsOn) {
+            stopRekamSoal(true)
+            return
+        }
+        if (ClickService.instance == null) {
+            toast("Aktifkan layanan aksesibilitas flooww dulu di Pengaturan")
+            return
+        }
+        rsItems.clear()
+        rsFp = ""
+        rsLastOcr = 0L
+        rsStart = System.currentTimeMillis()
+        rsOn = true
+        rsGen++
+        toast("Rekam soal nyala. Buka menu lalu ketuk Rekam soal lagi untuk berhenti dan simpan.")
+        rsTick(rsGen)
+    }
+
+    /** save = simpan hasilnya ke Download/flooww/rekam-soal-<waktu>.txt */
+    private fun stopRekamSoal(save: Boolean) {
+        rsOn = false
+        rsGen++
+        if (!save) return
+        if (rsItems.isEmpty()) {
+            toast("Rekam soal mati. Tidak ada soal yang terbaca.")
+            return
+        }
+        val text = rsBuildText()
+        val name = "rekam-soal-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".txt"
+        val where = saveDownloadTxt(name, text)
+        if (where != null) {
+            try { rsDraftFile().delete() } catch (e: Exception) {}
+            toast("Rekam soal disimpan (${rsItems.size} soal): $where")
+        } else toast("Gagal menyimpan. Draf ada di data aplikasi.")
+    }
+
+    /** Simpan teks ke Download/flooww (Android 10+) atau folder aplikasi. Mengembalikan lokasi, atau null bila gagal. */
+    private fun saveDownloadTxt(name: String, text: String): String? = try {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val cv = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/flooww")
+            }
+            val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                ?: throw IllegalStateException("insert gagal")
+            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+            "Download/flooww/$name"
+        } else {
+            val dir = getExternalFilesDir(null) ?: throw IllegalStateException("folder tidak ada")
+            File(dir, name).writeText(text)
+            File(dir, name).absolutePath
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * Susun hasil: soal yang nomornya terbaca di layar memakai nomor itu; sisanya diberi nomor urut sendiri
+     * (nomor terkecil yang belum dipakai, mengikuti urutan muncul). Diurutkan menurut nomor.
+     */
+    private fun rsBuildText(): String {
+        val used = HashSet<Int>()
+        rsItems.forEach { it.no?.let { n -> used.add(n) } }
+        var next = 1
+        val numbered = rsItems.map { x ->
+            val n = x.no ?: run {
+                while (next in used) next++
+                used.add(next)
+                next
+            }
+            n to x.text
+        }.sortedBy { it.first }
+        val fmt = java.text.SimpleDateFormat("d MMM yyyy HH:mm", java.util.Locale("id"))
+        val sb = StringBuilder("Rekam soal flooww\n")
+        sb.append(fmt.format(java.util.Date(rsStart))).append("  ·  ").append(numbered.size).append(" soal\n\n")
+        for ((n, t) in numbered) sb.append(n).append(". ").append(t.trim()).append("\n\n")
+        return sb.toString()
+    }
+
+    private fun rsNorm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+
+    private fun rsWords(s: String): Set<String> =
+        s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 1 }.toSet()
+
+    private fun rsSimilar(a: String, b: String): Double {
+        val na = rsNorm(a)
+        val nb = rsNorm(b)
+        if (na == nb) return 1.0
+        // yang pendek termuat utuh di yang panjang: soal sama, hanya terbaca sebagian
+        val (sh, lo) = if (na.length <= nb.length) na to nb else nb to na
+        if (sh.length >= 40 && lo.contains(sh)) return 1.0
+        val wa = rsWords(a)
+        val wb = rsWords(b)
+        if (wa.isEmpty() || wb.isEmpty()) return 0.0
+        val inter = wa.intersect(wb).size.toDouble()
+        return inter / (wa.size + wb.size - inter)
+    }
+
+    /** Tambah satu soal; soal yang sama (mirip) tidak dicatat dua kali, versi yang lebih lengkap yang disimpan. */
+    private fun rsAdd(no: Int?, text: String): Boolean {
+        val dup = rsItems.firstOrNull { rsSimilar(it.text, text) >= 0.8 || (no != null && it.no == no && rsSimilar(it.text, text) >= 0.5) }
+        if (dup != null) {
+            var changed = false
+            if (rsNorm(text).length > rsNorm(dup.text).length) { dup.text = text; changed = true }
+            if (dup.no == null && no != null) { dup.no = no; changed = true }
+            return changed
+        }
+        rsItems.add(RsItem(no, text))
+        return true
+    }
+
+    /** Pecah isi layar menjadi soal-soal (nomor, teks), tanpa header dan tombol. */
+    private fun rsExtract(raw: List<Pair<Rect, String>>): List<Pair<Int?, String>> {
+        // nomor di judul halaman ("Soal Nomor 5") dibaca sebelum header dibuang
+        val titleNo = raw.firstNotNullOfOrNull {
+            Regex("^\\s*soal(\\s+nomor)?\\s*(\\d{1,3})\\b", RegexOption.IGNORE_CASE).find(it.second)?.groupValues?.get(2)?.toIntOrNull()
+        }
+        val lines = raw.filter { !Prefs.isHeaderLine(it.second) }
+            .map { it.first to it.second.replace(Regex("^(soal|pertanyaan|question)\\s*(no\\.?\\s*)?\\d{1,3}\\s*[:.)\\-]\\s*", RegexOption.IGNORE_CASE), "") }
+        if (lines.isEmpty()) return emptyList()
+        val out = ArrayList<Pair<Int?, String>>()
+        if (ansIsMulti(lines)) {
+            val qs = ansFindQuestions(lines)
+            for ((i, q) in qs.withIndex()) {
+                val end = if (i + 1 < qs.size) qs[i + 1].idx else lines.size
+                val t = lines.subList(q.idx, end).joinToString("\n") { it.second }
+                if (rsLooksQuestion(t)) out.add(q.no to t)
+            }
+        } else {
+            val t = lines.joinToString("\n") { it.second }
+            if (rsLooksQuestion(t)) out.add(titleNo to t)
+        }
+        return out
+    }
+
+    /** Layak dicatat: ada pilihan A-E, atau kalimat soal yang cukup panjang. */
+    private fun rsLooksQuestion(t: String): Boolean {
+        val words = t.split(Regex("\\s+")).size
+        if (words < 6) return false
+        return Prefs.looksLikeQuestion(t)
+    }
+
+    private fun rsTick(gen: Int) {
+        if (!rsOn || gen != rsGen) return
+        fun next(delay: Long = 2000L) {
+            if (rsOn && gen == rsGen) ui.postDelayed({ rsTick(gen) }, delay)
+        }
+        val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        if (!pm.isInteractive || ClickService.activePkg() == packageName) {
+            next(3000L)
+            return
+        }
+        val nl = try { ClickService.readLines() } catch (e: Exception) { emptyList() }
+        val total = nl.sumOf { it.second.length }
+        fun handle(lines: List<Pair<Rect, String>>) {
+            val fp = lines.joinToString("|") { it.second }
+            if (fp == rsFp) return
+            rsFp = fp
+            var changed = false
+            for ((no, t) in rsExtract(lines)) if (rsAdd(no, t)) changed = true
+            if (changed) try { rsDraftFile().writeText(rsBuildText()) } catch (e: Exception) {}
+        }
+        if (total >= 30) {
+            handle(nl)
+            next()
+            return
+        }
+        // layar tanpa teks (gambar): OCR, paling cepat tiap 4 detik, supaya hemat baterai
+        val now = System.currentTimeMillis()
+        if (now - rsLastOcr < 4000L) {
+            next()
+            return
+        }
+        rsLastOcr = now
+        var done = false
+        ui.postDelayed({ if (!done) { done = true; next() } }, 9000L) // pengaman bila OCR macet
+        ansRead(false, { false }) { src, _ ->
+            if (done) return@ansRead
+            done = true
+            if (rsOn && gen == rsGen && src != null) handle(src.lines)
+            next()
+        }
     }
 
     // ---------- Baca: kotak seleksi, teks dalam kotak dibaca lewat aksesibilitas lalu dikirim ke AI ----------
@@ -2173,7 +2374,7 @@ class FloatService : Service() {
 
     private val ANS_OPT_RE = Regex("^\\s*[\\(\\[]?([A-Ea-e])\\s*[\\.\\)\\]:]\\s*(.*)$")
     /** Balasan AI yang bukan jawaban ("soal tidak lengkap", "tidak terbaca", ...). */
-    private val ANS_BAD_RE = Regex("tidak (dapat |bisa |cukup )?(terbaca|dibaca|jelas|terlihat|lengkap|memadai|ada soal)|(soal|pilihan|teks)[^\\n]{0,20}(terpotong|tidak lengkap|kurang lengkap)|\\b(incomplete|unreadable|cannot read)\\b", RegexOption.IGNORE_CASE)
+    private val ANS_BAD_RE = Regex("tidak (dapat |bisa |cukup )?(terbaca|dibaca|jelas|terlihat|lengkap|memadai|ada soal)|(soal|pilihan|teks)[^\\n]{0,20}(terpotong|tidak lengkap|kurang lengkap)|(tidak (dapat|bisa) (memberikan|mengisi|membantu|menjawab))|belum jelas|informasi[^\\n]{0,20}tidak lengkap|\\b(incomplete|unreadable|cannot read)\\b", RegexOption.IGNORE_CASE)
     private val ANS_NOTE = "\nBila soal atau pilihan tampak terpotong atau kurang lengkap, tetap pilih jawaban yang paling mungkin. Jangan menulis keterangan seperti \"soal tidak lengkap\"."
 
     private val ANS_PROMPT_SHORT = "Ini soal jawaban singkat (isian, tanpa pilihan). Balas SATU baris saja, tanpa penjelasan, dengan format persis: " +
@@ -3004,6 +3205,7 @@ class FloatService : Service() {
             i == M_LIVE -> toggleLive()
             i == M_READ -> showReadBox()
             i == M_ANS -> showAnswerPill()
+            i == M_REC -> toggleRekamSoal()
             i == M_OFF -> confirmOff()
             else -> openTool(i)
         }
