@@ -27,7 +27,10 @@ class Lic(
     val maxV: Int,
     val token: String,
     /** Kedaluwarsa (ms sejak epoch). 0 = jangan pernah. */
-    val expires: Long = 0L
+    val expires: Long = 0L,
+    /** PIN aktivasi 6 karakter terakhir (kosong bila belum dibuat) dan batas berlakunya (ms). */
+    val pin: String = "",
+    val pinExp: Long = 0L
 )
 
 /** Satu rilis flooww. Versi hanya angka bulat (1, 2, 3, ...), naik satu per rilis. */
@@ -170,6 +173,107 @@ object Store {
         }
     }
 
+
+    // ---------- PIN aktivasi (Firebase) dan spreadsheet ----------
+
+    const val PIN_DAYS = 7
+
+    /** Alamat Apps Script spreadsheet dan kata rahasianya (opsional). Hanya di HP admin ini, tidak ikut cadangan. */
+    fun sheetUrl(c: Context) = sp(c).getString("sheetUrl", "") ?: ""
+    fun sheetSecret(c: Context) = sp(c).getString("sheetSecret", "") ?: ""
+    fun setSheet(c: Context, url: String, secret: String) =
+        sp(c).edit().putString("sheetUrl", url.trim()).putString("sheetSecret", secret.trim()).apply()
+    fun sheetReady(c: Context) = sheetUrl(c).startsWith("https://") && sheetSecret(c).isNotEmpty()
+
+    private fun fb(c: Context, method: String, path: String, body: String? = null): Pair<Int, String> {
+        val u = dbUrl(c) + path + ".json?auth=" + java.net.URLEncoder.encode(dbSecret(c), "UTF-8")
+        val h = java.net.URL(u).openConnection() as java.net.HttpURLConnection
+        h.requestMethod = method
+        h.connectTimeout = 10000
+        h.readTimeout = 15000
+        try {
+            if (body != null) {
+                h.doOutput = true
+                h.setRequestProperty("Content-Type", "application/json")
+                h.outputStream.use { it.write(body.toByteArray()) }
+            }
+            val code = h.responseCode
+            val text = (if (code in 200..299) h.inputStream else h.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            return code to text
+        } finally {
+            h.disconnect()
+        }
+    }
+
+    private fun newPin(): String = newId()
+
+    /**
+     * Buat PIN baru untuk lisensi (thread latar): simpan di Firebase /pin/<PIN> dengan masa berlaku 7 hari, dan hapus PIN lama
+     * lisensi yang sama. Mengembalikan lisensi yang sudah berisi PIN, atau pesan galat.
+     */
+    fun publishPin(c: Context, lic: Lic): Pair<Lic?, String?> {
+        if (!cleanupReady(c)) return null to "Pengaturan database belum diisi (tab Lainnya)."
+        return try {
+            var pin = newPin()
+            var tries = 0
+            while (fb(c, "GET", "/pin/$pin").second.trim() != "null") {
+                pin = newPin()
+                if (++tries > 8) return null to "Gagal membuat PIN unik."
+            }
+            val now = System.currentTimeMillis()
+            val exp = now + PIN_DAYS * 24L * 3600 * 1000
+            val rec = JSONObject().put("token", lic.token).put("dev", lic.device.filter { it != '-' }).put("id", lic.id)
+                .put("created", now).put("exp", exp).put("status", "baru")
+            val (code, _) = fb(c, "PUT", "/pin/$pin", rec.toString())
+            if (code !in 200..299) return null to (if (code == 401 || code == 403) "Ditolak ($code). Periksa rahasia database." else "Server menjawab $code.")
+            if (lic.pin.isNotBlank() && lic.pin != pin) fb(c, "DELETE", "/pin/${lic.pin}")
+            lic.let {
+                Lic(it.id, it.name, it.phone, it.school, it.cls, it.device, it.issued, it.maxV, it.token, it.expires, pin, exp)
+            } to null
+        } catch (e: Exception) {
+            null to (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** Status PIN di Firebase: "baru", "aktif", atau null bila tidak ada / gagal. */
+    fun pinStatus(c: Context, pin: String): String? {
+        if (pin.isBlank() || !cleanupReady(c)) return null
+        return try {
+            val (code, text) = fb(c, "GET", "/pin/$pin")
+            if (code != 200 || text.trim() == "null") null else JSONObject(text).optString("status")
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Catat / perbarui baris pembeli di spreadsheet lewat Apps Script (thread latar). null bila berhasil, atau pesan galat. */
+    fun sendSheet(c: Context, l: Lic): String? {
+        if (!sheetReady(c)) return "Spreadsheet belum diatur."
+        return try {
+            val body = JSONObject().put("secret", sheetSecret(c)).put("action", "upsert").put("id", l.id).put("name", l.name)
+                .put("phone", l.phone).put("school", l.school).put("cls", l.cls).put("device", l.device).put("pin", l.pin)
+                .put("pinExp", l.pinExp).put("issued", l.issued).put("expires", l.expires).put("maxV", l.maxV)
+            val h = java.net.URL(sheetUrl(c)).openConnection() as java.net.HttpURLConnection
+            h.requestMethod = "POST"
+            h.connectTimeout = 10000
+            h.readTimeout = 20000
+            h.doOutput = true
+            h.setRequestProperty("Content-Type", "text/plain;charset=utf-8")
+            try {
+                h.outputStream.use { it.write(body.toString().toByteArray()) }
+                val code = h.responseCode
+                val text = (if (code in 200..299) h.inputStream else h.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+                if (code in 200..299 && text.contains("\"ok\":true")) null
+                else if (text.contains("secret")) "Kata rahasia spreadsheet salah."
+                else "Spreadsheet menjawab $code."
+            } finally {
+                h.disconnect()
+            }
+        } catch (e: Exception) {
+            e.message ?: e.javaClass.simpleName
+        }
+    }
+
     // ---------- akun Google pemilik ----------
 
     fun owner(c: Context): String? = sp(c).getString("owner", null)
@@ -246,7 +350,8 @@ object Store {
             val o = a.getJSONObject(it)
             Lic(
                 o.getString("id"), o.optString("n"), o.optString("p"), o.optString("s"), o.optString("c"),
-                o.getString("d"), o.getLong("t"), o.optInt("m"), o.getString("k"), o.optLong("e", 0L)
+                o.getString("d"), o.getLong("t"), o.optInt("m"), o.getString("k"), o.optLong("e", 0L),
+                o.optString("pn"), o.optLong("pe", 0L)
             )
         }.sortedByDescending { it.issued }
     }
@@ -255,7 +360,7 @@ object Store {
         val a = JSONArray()
         l.forEach {
             a.put(JSONObject().put("id", it.id).put("n", it.name).put("p", it.phone).put("s", it.school).put("c", it.cls)
-                .put("d", it.device).put("t", it.issued).put("m", it.maxV).put("k", it.token).put("e", it.expires))
+                .put("d", it.device).put("t", it.issued).put("m", it.maxV).put("k", it.token).put("e", it.expires).put("pn", it.pin).put("pe", it.pinExp))
         }
         sp(c).edit().putString("licenses", a.toString()).apply()
     }

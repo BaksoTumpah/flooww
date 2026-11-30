@@ -101,6 +101,28 @@ object Ocr {
     }
 
     /** OCR per baris beserta kotaknya (koordinat piksel bitmap), urut atas ke bawah. Dipakai fitur Answer untuk mencari pilihan A, B, C... di layar. */
+    /**
+     * Potongan yang sebaris (huruf pilihan "A." terpisah dari teksnya, kolom kiri-kanan) digabung menjadi satu baris,
+     * kiri ke kanan, supaya soal dan pilihan utuh. Baris dianggap sebaris bila tumpang tindih tinggi lebih dari separuh.
+     */
+    private fun mergeRows(src: List<Pair<Rect, String>>): List<Pair<Rect, String>> {
+        val rows = ArrayList<MutableList<Pair<Rect, String>>>()
+        for (p in src) {
+            val row = rows.lastOrNull { r ->
+                val ref = r.first().first
+                val ov = minOf(ref.bottom, p.first.bottom) - maxOf(ref.top, p.first.top)
+                ov * 2 > minOf(ref.height(), p.first.height()) && ov > 0
+            }
+            if (row != null) row.add(p) else rows.add(mutableListOf(p))
+        }
+        return rows.map { r ->
+            val s = r.sortedBy { it.first.left }
+            val u = Rect(s[0].first)
+            s.forEach { u.union(it.first) }
+            u to s.joinToString(" ") { it.second }
+        }.sortedBy { it.first.top }
+    }
+
     fun lines(bmp: Bitmap, cb: (Result<List<Pair<Rect, String>>>) -> Unit) {
         recognizer.process(InputImage.fromBitmap(bmp, 0))
             .addOnSuccessListener { t ->
@@ -110,7 +132,7 @@ object Ocr {
                     out.add(r to l.text.trim())
                 }
                 out.sortBy { it.first.top }
-                cb(Result.success(out))
+                cb(Result.success(mergeRows(out)))
             }
             .addOnFailureListener { cb(Result.failure(it)) }
     }

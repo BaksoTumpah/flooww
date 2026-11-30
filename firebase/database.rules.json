@@ -18,6 +18,15 @@
         }
       }
     },
+    "pin": {
+      "$pin": {
+        ".read": "$pin.matches(/^[A-HJ-NP-Z2-9]{6}$/)",
+        ".write": "$pin.matches(/^[A-HJ-NP-Z2-9]{6}$/) && data.exists() && newData.exists() && data.child('status').val() === 'baru' && newData.child('status').val() === 'aktif' && newData.child('device').val() === data.child('dev').val() && newData.child('token').val() === data.child('token').val() && newData.child('dev').val() === data.child('dev').val() && newData.child('exp').val() === data.child('exp').val() && newData.child('created').val() === data.child('created').val() && newData.child('id').val() === data.child('id').val() && now <= data.child('exp').val()",
+        "activatedAt": {
+          ".validate": "newData.val() === now"
+        }
+      }
+    },
     "stats": {
       ".read": true,
       "visits": {
