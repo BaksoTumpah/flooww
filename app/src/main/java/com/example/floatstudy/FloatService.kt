@@ -215,7 +215,7 @@ class FloatService : Service() {
             permGate(
                 "Izin kamera belum aktif",
                 "Alat Kamera butuh akses kamera dan mikrofon.",
-                "Bila izin diberikan sekarang, kamera dan suara bisa dipakai dan terdeteksi di Kamera flooww."
+                "Peringatan: bila izin diberikan sekarang, aplikasi di bawahnya dapat mendeteksi bahwa kamera dan mikrofon sedang dipakai."
             ) {
                 try {
                     startActivity(Intent(this, MediaPermActivity::class.java).putExtra("kind", "cam").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -302,7 +302,7 @@ class FloatService : Service() {
         permGate(
             "Izin mirror belum aktif",
             "Tangkap layar dipakai Screenshot, OCR, Tanya AI, dan Answer.",
-            "Bila izin diberikan sekarang, flooww bisa mendeteksi dan membaca layar. Tanpa izin ini fitur tersebut tidak bisa dipakai."
+            "Peringatan: bila izin diberikan sekarang, aplikasi di bawahnya dapat mendeteksi bahwa layar sedang ditangkap."
         ) { requestProjection() }
     }
 
@@ -356,8 +356,8 @@ class FloatService : Service() {
                 text = why
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Ui.onAccent(accent))
-                background = Ui.round(accent, dp(12))
+                setTextColor(Color.WHITE)
+                background = Ui.round(0xFFC0392B.toInt(), dp(12))
                 setPadding(dp(12), dp(9), dp(12), dp(9))
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(14) })
             addView(LinearLayout(c).apply {
@@ -377,13 +377,18 @@ class FloatService : Service() {
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or OVERLAY_FLAGS,
             PixelFormat.TRANSLUCENT
         )
-        try {
-            wm.addView(scrim, lp)
-            permGateView = scrim
-        } catch (e: Exception) {
-            Diag.add(c, "dialog izin gagal dibuat: ${e.javaClass.simpleName}")
-            onGo()
-        }
+        permGateView = scrim
+        // tunggu jendela alat (Kamera/Galeri) selesai dipasang: jendela yang dipasang belakangan tampil paling atas
+        ui.postDelayed({
+            if (permGateView !== scrim) return@postDelayed
+            try {
+                wm.addView(scrim, lp)
+            } catch (e: Exception) {
+                permGateView = null
+                Diag.add(c, "dialog izin gagal dibuat: ${e.javaClass.simpleName}")
+                onGo()
+            }
+        }, 450L)
     }
 
     /** Minta izin mirror (tangkap layar) lewat layar transparan. Dipanggil dari dialog izin flooww (permGate). */
@@ -5275,7 +5280,7 @@ class FloatService : Service() {
         permGate(
             "Izin foto belum aktif",
             "Galeri mengambang butuh akses foto.",
-            "Bila izin diberikan sekarang, foto di HP bisa terdeteksi dan tampil di Galeri flooww."
+            "Peringatan: bila izin diberikan sekarang, aplikasi di bawahnya dapat mendeteksi bahwa foto di HP sedang diakses."
         ) { askMediaPermNow() }
     }
 
