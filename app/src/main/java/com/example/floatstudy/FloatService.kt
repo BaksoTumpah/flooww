@@ -2688,6 +2688,7 @@ class FloatService : Service() {
             ansAnsList = list
         }
         val items = ArrayList<Pair<Rect?, String>>()
+        val topLines = ArrayList<String>()
         for (a in ansAnsList) {
             val qi = qs.indexOfFirst { it.no == a.no }
             if (qi < 0) {
@@ -2708,15 +2709,19 @@ class FloatService : Service() {
             }
             val limit = if (qi + 1 < qs.size) lines[qs[qi + 1].idx].first.top - dp(4).toFloat() else Float.MAX_VALUE
             var found = false
+            val got = ArrayList<Char>()
             for ((ch, stored) in a.chosen) {
                 val k = q.opts.indexOfFirst { it.letter == ch && (stored.isBlank() || ansSame(it.text, stored)) }
                 if (k < 0) continue
                 found = true
-                val label = if (a.multi) "${a.no}. ✓ $ch" else "${a.no}. $ch" + (if (stored.isNotBlank()) ". " + stored.take(40) else "")
-                items.add(ansOptBox(lines, q.opts, k, bw, bh, limit) to label)
+                items.add(ansOptBox(lines, q.opts, k, bw, bh, limit) to "")
+                got.add(ch)
             }
+            if (found) topLines.add("${a.no}. ${got.joinToString(", ")}")
             if (!found && initial) items.add(anchor to "${a.no}. ${a.label}")
         }
+        // label jawaban di paling atas: nomor dan huruf saja
+        if (topLines.isNotEmpty()) items.add(null to topLines.joinToString("\n"))
         if (items.isEmpty()) {
             if (!initial) {
                 hideAnsBox()
@@ -2858,15 +2863,15 @@ class FloatService : Service() {
             'P' -> {
                 val pairs = Regex("([0-9A-Za-z]{1,2})\\s*[-–:=>]+\\s*([A-Za-z0-9]{1,2})").findAll(rep.text)
                     .joinToString(", ") { it.groupValues[1] + "-" + it.groupValues[2].uppercase() }
-                items.add(null to "Pasangan: " + pairs.ifBlank { rep.text.take(600) })
+                items.add(null to pairs.ifBlank { rep.text.take(600) })
             }
-            'I' -> items.add(null to "Jawaban: " + rep.text.take(600))
+            'I' -> items.add(null to rep.text.take(600))
             else -> {
                 val (letters, rest) = ansLetters(rep.text)
                 // balasan yang menyebut hampir semua pilihan dianggap tidak bisa dipercaya: cukup tulisan
                 val tooMany = letters.size >= 3 && letters.size >= opts.size
                 if (letters.isEmpty() || tooMany) {
-                    items.add(null to "Jawaban: " + rep.text.take(600))
+                    items.add(null to rep.text.take(600))
                 } else {
                     val single = letters.size == 1
                     if (initial) {
@@ -2880,15 +2885,16 @@ class FloatService : Service() {
                         }
                     }
                     val missing = ArrayList<Char>()
+                    val boxed = ArrayList<Char>()
                     for ((ch, stored) in ansChosen) {
                         val k = opts.indexOfFirst { it.letter == ch && ansSame(it.text, stored) }
                         if (k < 0) {
                             missing.add(ch)
                             continue
                         }
-                        val body = (if (single) rest.ifBlank { opts[k].text } else "").take(300)
-                        val label = if (single) "Jawaban: $ch" + (if (body.isNotBlank()) ". $body" else "") else "✓ $ch"
-                        items.add(ansOptBox(lines, opts, k, bw, bh) to label)
+                        // pilihan ganda: cukup kotak hijau di pilihan yang benar, tanpa tulisan
+                        items.add(ansOptBox(lines, opts, k, bw, bh) to "")
+                        boxed.add(ch)
                     }
                     if (items.isEmpty()) {
                         // pilihan tidak terlihat di layar ini: saat pertama kali jadi tulisan saja, saat digulir kotak dihapus
@@ -2896,9 +2902,10 @@ class FloatService : Service() {
                             hideAnsBox()
                             return
                         }
-                        items.add(null to "Jawaban: " + letters.joinToString(", "))
-                    } else if (!single) {
-                        items.add(null to "Jawaban: " + ansChosen.joinToString(", ") { it.first.toString() })
+                        items.add(null to letters.joinToString(", "))
+                    } else {
+                        // label jawaban di paling atas: huruf saja, tanpa keterangan
+                        items.add(null to boxed.joinToString(", "))
                     }
                 }
             }
@@ -3026,13 +3033,15 @@ class FloatService : Service() {
                     topMargin = rect.top
                 })
                 // label tepat di atas kotak, tumbuh ke atas bila teksnya panjang
-                val lv = labelView(text, (rw - rect.left - dp(8)).coerceAtLeast(dp(140)))
-                root.addView(lv, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.START).apply {
-                    leftMargin = rect.left
-                    bottomMargin = (rh - rect.top).coerceAtLeast(0)
-                })
                 ansMovers.add(frame)
-                ansMovers.add(lv)
+                if (text.isNotBlank()) {
+                    val lv = labelView(text, (rw - rect.left - dp(8)).coerceAtLeast(dp(140)))
+                    root.addView(lv, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.START).apply {
+                        leftMargin = rect.left
+                        bottomMargin = (rh - rect.top).coerceAtLeast(0)
+                    })
+                    ansMovers.add(lv)
+                }
             } else {
                 column.addView(labelView(text, rw - dp(24)), LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(6) })
             }
