@@ -652,7 +652,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
       var mono = /^[a-z0-9_]+(\.[a-z0-9_]+)+$/i.test(fill(s.value, c));
       return '<div><dt>' + F(s.label) + '</dt><dd' + (mono ? ' class="mono"' : '') + '>' + F(s.value) + '</dd></div>';
     }).join('') + '</dl>');
-    h.push('<div class="cta dl-cta"><a class="btn btn-primary" data-act="apkdl" href="' + apk + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btn) + '</a>' + (apk32 ? '<a class="btn btn-ghost" data-act="apkdl" href="' + apk32 + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btn32) + '</a>' : '') + (apkU ? '<a class="btn btn-ghost" data-act="apkdl" href="' + apkU + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btnU || 'Unduh universal {versi}') + '</a>' : '') + '</div>' + (c.unduh.which ? '<p class="fine">' + F(c.unduh.which) + '</p>' : '') + '</div>' + '<div>' + stepsHTML(c.unduh.steps, F) + '<h3 class="up-h">' + F(c.unduh.upTitle) + '</h3>' + stepsHTML(c.unduh.upSteps, F) + '</div></div>' + ratingHTML() + '</div></section>');
+    h.push('<div class="cta dl-cta"><a class="btn btn-primary" data-act="apkdl" data-v="64" href="' + apk + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btn) + '</a>' + (apk32 ? '<a class="btn btn-ghost" data-act="apkdl" data-v="32" href="' + apk32 + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btn32) + '</a>' : '') + (apkU ? '<a class="btn btn-ghost" data-act="apkdl" data-v="u" href="' + apkU + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btnU || 'Unduh universal {versi}') + '</a>' : '') + '</div>' + (c.unduh.which ? '<p class="fine">' + F(c.unduh.which) + '</p>' : '') + '</div>' + '<div>' + stepsHTML(c.unduh.steps, F) + '<h3 class="up-h">' + F(c.unduh.upTitle) + '</h3>' + stepsHTML(c.unduh.upSteps, F) + '</div></div>' + ratingHTML() + '</div></section>');
 
     var r = c.lisensi.receipt;
     h.push('<section class="sec" id="lisensi" style="--c: var(--amber)"><div class="in">' + shHTML('i-ticket', c.lisensi.title, F) + '<p class="lead-in">' + F(c.lisensi.lead) + '</p><div class="lic-grid">' + stepsHTML(c.lisensi.steps, F));
@@ -720,6 +720,74 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
     }).catch(function () { counterStarted = false; });
   }
 
+  /* ---------- catatan perangkat pengunjung (tanpa nama; ID acak per browser; dilihat pemilik di flow admin) ---------- */
+  function visitorId() {
+    var id = '';
+    try { id = window.localStorage.getItem('flooww.vid') || ''; } catch (e) { }
+    if (!/^[a-f0-9]{32}$/.test(id)) {
+      id = '';
+      try { var a = new Uint8Array(16); window.crypto.getRandomValues(a); a.forEach(function (x) { id += ('0' + x.toString(16)).slice(-2); }); }
+      catch (e) { while (id.length < 32) id += Math.floor(Math.random() * 16).toString(16); }
+      try { window.localStorage.setItem('flooww.vid', id); } catch (e) { }
+    }
+    return id;
+  }
+  function uaInfo() {
+    var ua = navigator.userAgent || '', o = { os: '', br: '', dev: '', mdl: '' }, m;
+    if ((m = ua.match(/Android ([\d.]+)/))) o.os = 'Android ' + m[1];
+    else if (/iPhone|iPad|iPod/.test(ua)) o.os = 'iOS' + ((m = ua.match(/OS (\d+)[_\d]*/)) ? ' ' + m[1] : '');
+    else if (/Windows/.test(ua)) o.os = 'Windows';
+    else if (/Mac OS X/.test(ua)) o.os = 'macOS';
+    else if (/CrOS/.test(ua)) o.os = 'ChromeOS';
+    else if (/Linux/.test(ua)) o.os = 'Linux';
+    if (/Edg\//.test(ua)) o.br = 'Edge'; else if (/OPR\//.test(ua)) o.br = 'Opera'; else if (/SamsungBrowser/.test(ua)) o.br = 'Samsung Internet';
+    else if (/Firefox\//.test(ua)) o.br = 'Firefox'; else if (navigator.brave) o.br = 'Brave';
+    else if (/Chrome\//.test(ua)) o.br = 'Chrome'; else if (/Safari\//.test(ua)) o.br = 'Safari';
+    if ((m = ua.match(/Android [\d.]+; ([^;)]+?)(?: Build|\))/)) && m[1] !== 'K') o.mdl = m[1].trim();
+    else if (/iPhone/.test(ua)) o.mdl = 'iPhone'; else if (/iPad/.test(ua)) o.mdl = 'iPad';
+    o.dev = /iPad|Tablet/.test(ua) || (/Android/.test(ua) && !/Mobile/.test(ua)) ? 'Tablet' : /Mobi|iPhone|Android/.test(ua) ? 'HP' : 'Komputer';
+    return o;
+  }
+  function clip(v, n) { return String(v || '').slice(0, n || 60); }
+  function visitorPatch(body) {
+    var base = counterBase();
+    if (!base || !window.fetch || isDevRoute() || pathDev()) return Promise.reject(new Error('v'));
+    return fetch(base + '/visitor/' + visitorId() + '.json', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.ok ? r : Promise.reject(new Error('v')); });
+  }
+  var TS = { '.sv': 'timestamp' }, INC = { '.sv': { increment: 1 } };
+  function trackVisit() {
+    if (flag('sessionStorage', 'flooww.vv') || !counterBase()) return;
+    var u = uaInfo(), b = { last: TS, n: INC };
+    if (u.os) b.os = u.os; if (u.br) b.br = u.br; if (u.dev) b.dev = u.dev; if (u.mdl) b.mdl = clip(u.mdl, 40);
+    try { b.scr = screen.width + 'x' + screen.height + '@' + (window.devicePixelRatio || 1); } catch (e) { }
+    if (navigator.language) b.lang = clip(navigator.language, 20);
+    try { var tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz) b.tz = clip(tz, 40); } catch (e) { }
+    try { var rh = document.referrer ? new URL(document.referrer).hostname : ''; if (rh && rh !== location.hostname) b.ref = clip(rh, 60); } catch (e) { }
+    var first = !flag('localStorage', 'flooww.vreg');
+    var send = function (withFirst) {
+      var x = {}, k; for (k in b) x[k] = b[k];
+      if (withFirst) x.first = TS;
+      return visitorPatch(x);
+    };
+    send(first).catch(function () { return first ? send(false) : Promise.reject(new Error('v')); }).then(function () {
+      setFlag('localStorage', 'flooww.vreg'); setFlag('sessionStorage', 'flooww.vv');
+      // model HP lengkap (bila browser mengizinkan)
+      try {
+        if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+          navigator.userAgentData.getHighEntropyValues(['model']).then(function (h) { if (h && h.model) visitorPatch({ mdl: clip(h.model, 40) }).catch(function () { }); }).catch(function () { });
+        }
+      } catch (e) { }
+    }).catch(function () { });
+  }
+  function trackDownload(v) {
+    var k = v === '32' ? 'd32' : v === '64' ? 'd64' : v === 'u' ? 'du' : '';
+    if (!k) return;
+    var b = { dlLast: TS }; b[k] = INC;
+    visitorPatch(b).catch(function () { });
+  }
+  function trackRate(n) { visitorPatch({ rate: n }).catch(function () { }); }
+
   /* ---------- rating bintang (anonim: hanya angka hitungan per bintang, tanpa data pribadi) ---------- */
   var rate = { c: null, mine: 0, busy: false, msg: '' };
   var STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.4l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17.3l-5.4 2.8 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>';
@@ -779,7 +847,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
         });
       }).then(function (c) {
         try { window.localStorage.setItem('flooww.rate', String(n)); } catch (e) { }
-        rate.c = c; rate.mine = n; rate.busy = false; rate.msg = 'Terima kasih! Rating kamu: ' + n + ' bintang.'; rateRefresh(); rate.msg = '';
+        rate.c = c; rate.mine = n; rate.busy = false; trackRate(n); rate.msg = 'Terima kasih! Rating kamu: ' + n + ' bintang.'; rateRefresh(); rate.msg = '';
       }).catch(function () {
         // bentrok dengan penilai lain di saat yang sama: baca ulang lalu coba lagi
         if (left > 0) { setTimeout(function () { attempt(left - 1); }, 300); return; }
@@ -798,6 +866,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
     var hash = location.hash;
     if (hash && hash !== '#developer' && hash.length > 1) { var el = $(hash.slice(1)); if (el && el.scrollIntoView) el.scrollIntoView(); }
     loadCounter();
+    trackVisit();
     loadRating();
   }
 
@@ -1013,7 +1082,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
         st.open = !st.open; $('menu').hidden = !st.open; el.setAttribute('aria-expanded', st.open ? 'true' : 'false'); break;
       case 'tool': selectTool(i); break;
       case 'rate': if (rateCan()) sendRating(i); break;
-      case 'apkdl': setFlag('localStorage', 'flooww.dl'); rateRefresh(); break;
+      case 'apkdl': setFlag('localStorage', 'flooww.dl'); rateRefresh(); trackDownload(el.getAttribute('data-v')); break;
       case 'copy-num': {
         var cp = content.kontak.copy, num = '+' + waDigits(content);
         var done = function () { el.textContent = fill(cp.done, content); setTimeout(function () { el.textContent = fill(cp.idle, content); }, 1800); };

@@ -27,6 +27,29 @@
         }
       }
     },
+    "visitor": {
+      "$id": {
+        ".write": "$id.matches(/^[a-f0-9]{32}$/)",
+        ".validate": "newData.hasChildren(['last'])",
+        "first": { ".validate": "newData.isNumber() && (data.exists() ? newData.val() === data.val() : newData.val() === now)" },
+        "last": { ".validate": "newData.val() === now" },
+        "dlLast": { ".validate": "newData.val() === now" },
+        "n": { ".validate": "newData.isNumber() && newData.val() === (data.exists() ? data.val() + 1 : 1)" },
+        "d64": { ".validate": "newData.isNumber() && newData.val() === (data.exists() ? data.val() + 1 : 1)" },
+        "d32": { ".validate": "newData.isNumber() && newData.val() === (data.exists() ? data.val() + 1 : 1)" },
+        "du": { ".validate": "newData.isNumber() && newData.val() === (data.exists() ? data.val() + 1 : 1)" },
+        "rate": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 5 && newData.val() % 1 === 0" },
+        "os": { ".validate": "newData.isString() && newData.val().length <= 80" },
+        "br": { ".validate": "newData.isString() && newData.val().length <= 80" },
+        "dev": { ".validate": "newData.isString() && newData.val().length <= 80" },
+        "mdl": { ".validate": "newData.isString() && newData.val().length <= 80" },
+        "scr": { ".validate": "newData.isString() && newData.val().length <= 80" },
+        "lang": { ".validate": "newData.isString() && newData.val().length <= 80" },
+        "tz": { ".validate": "newData.isString() && newData.val().length <= 80" },
+        "ref": { ".validate": "newData.isString() && newData.val().length <= 80" },
+        "$other": { ".validate": false }
+      }
+    },
     "rating": {
       ".read": true,
       "$k": {
