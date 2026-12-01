@@ -2322,6 +2322,16 @@ class FloatService : Service() {
     private var ansGen = 0
     private var ansEngine: AnswerEngine? = null
     private var ansBox: FrameLayout? = null
+    private var ansSig = ""
+    private var ansExpired = false
+    private var ansShownAt = 0L
+
+    /** Kotak penunjuk hanya tampil 3 detik (atau sampai soal berganti); label jawaban di atas tetap. */
+    private val ansExpireRun = Runnable {
+        ansExpired = true
+        for (v in ansMovers) if (v !is TextView) v.visibility = View.GONE
+    }
+    private var ansFromText = false
     private var ansPrev: IntArray? = null
     private var ansDoneSig: IntArray? = null
     private var ansPending = false
@@ -2429,6 +2439,7 @@ class FloatService : Service() {
             return
         }
         ClickService.onScroll = { dy, known -> ui.post { ansOnScroll(dy, known) } }
+        ClickService.onContent = { ui.post { ansOnContent() } }
         ansPill = pill
         ansPillLp = lp
         ansStartChip = start
@@ -2554,6 +2565,7 @@ class FloatService : Service() {
 
     private fun closeAnswer() {
         ClickService.onScroll = null
+        ClickService.onContent = null
         ansStop()
         ansPill?.let {
             try {
@@ -2777,6 +2789,10 @@ class FloatService : Service() {
     }
 
     private fun ansAsk(src: AnsSrc, bmp: Bitmap?, gen: Int) {
+        ansFromText = src.fromText
+        ansExpired = false
+        ansShownAt = 0L
+        ui.removeCallbacks(ansExpireRun)
         ansSetStatus("Bertanya ke AI…")
         val multi = ansIsMulti(src.lines)
         if (src.lines.isEmpty()) {
@@ -2930,6 +2946,29 @@ class FloatService : Service() {
         }
         ui.removeCallbacks(ansRescanRun)
         ui.postDelayed(ansRescanRun, 140)
+        // pohon aksesibilitas sering telat memperbarui posisi saat layar masih meluncur: baca ulang setelah berhenti
+        ui.removeCallbacks(ansContentRun)
+        ui.postDelayed(ansContentRun, 550)
+    }
+
+    /** Isi layar berubah (soal berganti tanpa digulir): kotak soal lama dihapus atau dipindah ke posisi yang benar. */
+    private fun ansOnContent() {
+        if (ansBox == null || ansRunning || !ansFromText) return
+        ui.removeCallbacks(ansContentRun)
+        ui.postDelayed(ansContentRun, 450)
+    }
+
+    private val ansContentRun = Runnable {
+        val rep = ansReply
+        val multiReps = ansMulti
+        if ((rep == null && multiReps == null) || ansRunning || ansBox == null || !ansFromText) return@Runnable
+        if (multiReps == null && rep?.kind != 'J') return@Runnable
+        val nl = ClickService.readLines()
+        if (nl.isEmpty()) return@Runnable
+        val (rw, rh) = realSize()
+        ansScanSeq++
+        if (multiReps != null) ansRenderMulti(multiReps, nl, rw, rh, false)
+        else if (rep != null) ansRender(rep, nl, rw, rh, false)
     }
 
     private val ansRescanRun = Runnable {
@@ -2986,6 +3025,8 @@ class FloatService : Service() {
             }
         }
         ansBox = null
+        ansSig = ""
+        ui.removeCallbacks(ansExpireRun)
     }
 
     /**
@@ -2993,7 +3034,14 @@ class FloatService : Service() {
      * ditulis sebagai label di dekat bagian atas layar (jawaban isian, pasangan, atau huruf yang tidak ketemu di layar).
      */
     private fun showAnsBoxes(items: List<Pair<Rect?, String>>) {
+        // isi sama dan kotak masih di tempatnya (mis. hanya jam hitung mundur berubah): jangan bangun ulang, supaya tidak berkedip
+        val sig = items.joinToString("|") { "${it.first}/${it.second}" }
+        if (sig == ansSig && ansBox != null && ansMovers.all { it.translationY == 0f && it.visibility == View.VISIBLE }) {
+            ansBox?.visibility = View.VISIBLE
+            return
+        }
         hideAnsBox()
+        ansSig = sig
         ansMovers.clear()
         val dm = resources.displayMetrics
         val (rw, rh) = realSize()
@@ -3025,8 +3073,8 @@ class FloatService : Service() {
                         setStroke(dp(3), green)
                         cornerRadius = dp(8).toFloat()
                     }
-                    // tinggi 0 = hanya label (jawaban teks), tanpa kotak
-                    if (rect.height() <= 0) visibility = View.GONE
+                    // tinggi 0 = hanya label (jawaban teks), tanpa kotak; sudah lewat 3 detik = kotak tidak ditampilkan lagi
+                    if (rect.height() <= 0 || ansExpired) visibility = View.GONE
                 }
                 root.addView(frame, FrameLayout.LayoutParams(rect.width(), maxOf(rect.height(), 1)).apply {
                     leftMargin = rect.left
@@ -3064,6 +3112,13 @@ class FloatService : Service() {
         try {
             wm.addView(root, lp)
             ansBox = root
+            if (!ansExpired && items.any { it.first != null && it.first!!.height() > 0 }) {
+                // 3 detik dihitung sejak kotak pertama kali muncul, bukan sejak dibangun ulang
+                val nowT = android.os.SystemClock.elapsedRealtime()
+                if (ansShownAt == 0L) ansShownAt = nowT
+                ui.removeCallbacks(ansExpireRun)
+                ui.postDelayed(ansExpireRun, (3000L - (nowT - ansShownAt)).coerceAtLeast(0L))
+            }
         } catch (e: Exception) {
             toast("Gagal menampilkan kotak jawaban: ${e.message}")
         }
