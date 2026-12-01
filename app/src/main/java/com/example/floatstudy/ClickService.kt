@@ -29,6 +29,9 @@ class ClickService : AccessibilityService() {
         /** Isi layar aplikasi lain berubah (halaman berganti, soal berikutnya). Dipakai Answer untuk menghapus kotak soal lama. */
         var onContent: (() -> Unit)? = null
 
+        @Volatile
+        private var lastContentEvt = 0L
+
         /** Nama paket aplikasi di jendela aktif (null bila layanan belum aktif). */
         fun activePkg(): String? = try { instance?.rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null }
 
@@ -245,12 +248,17 @@ class ClickService : AccessibilityService() {
             } catch (e: Exception) {
             }
         }
-        if (event != null && (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED || event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) &&
-            event.packageName?.toString() != packageName
+        // batasi: halaman web mengirim ratusan peristiwa per detik, jangan membanjiri thread utama
+        if (event != null && onContent != null &&
+            (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED || event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
         ) {
-            try {
-                onContent?.invoke()
-            } catch (e: Exception) {
+            val nowC = android.os.SystemClock.uptimeMillis()
+            if (nowC - lastContentEvt >= 700L && event.packageName?.toString() != packageName) {
+                lastContentEvt = nowC
+                try {
+                    onContent?.invoke()
+                } catch (e: Exception) {
+                }
             }
         }
         if (event != null) {

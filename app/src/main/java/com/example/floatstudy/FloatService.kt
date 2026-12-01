@@ -2955,20 +2955,41 @@ class FloatService : Service() {
     private fun ansOnContent() {
         if (ansBox == null || ansRunning || !ansFromText) return
         ui.removeCallbacks(ansContentRun)
-        ui.postDelayed(ansContentRun, 450)
+        // paling cepat sekali tiap 1,5 detik
+        val wait = (1500L - (android.os.SystemClock.elapsedRealtime() - ansLastRead)).coerceIn(450L, 1500L)
+        ui.postDelayed(ansContentRun, wait)
     }
+
+    private var ansLastRead = 0L
+    private var ansReading = false
 
     private val ansContentRun = Runnable {
         val rep = ansReply
         val multiReps = ansMulti
-        if ((rep == null && multiReps == null) || ansRunning || ansBox == null || !ansFromText) return@Runnable
+        if ((rep == null && multiReps == null) || ansRunning || ansBox == null || !ansFromText || ansReading) return@Runnable
         if (multiReps == null && rep?.kind != 'J') return@Runnable
-        val nl = ClickService.readLines()
-        if (nl.isEmpty()) return@Runnable
-        val (rw, rh) = realSize()
-        ansScanSeq++
-        if (multiReps != null) ansRenderMulti(multiReps, nl, rw, rh, false)
-        else if (rep != null) ansRender(rep, nl, rw, rh, false)
+        ansReading = true
+        ansLastRead = android.os.SystemClock.elapsedRealtime()
+        // baca pohon aksesibilitas di thread latar supaya thread utama (dan layanan aksesibilitas) tidak tersendat
+        Thread {
+            val nl = try {
+                ClickService.readLines()
+            } catch (e: Exception) {
+                emptyList()
+            }
+            ui.post {
+                ansReading = false
+                if (nl.isEmpty() || ansRunning || ansBox == null) return@post
+                val (rw, rh) = realSize()
+                ansScanSeq++
+                try {
+                    if (multiReps != null) ansRenderMulti(multiReps, nl, rw, rh, false)
+                    else if (rep != null) ansRender(rep, nl, rw, rh, false)
+                } catch (e: Exception) {
+                    Diag.add(c, "Answer baca ulang gagal: ${e.javaClass.simpleName}")
+                }
+            }
+        }.start()
     }
 
     private val ansRescanRun = Runnable {
@@ -2997,8 +3018,14 @@ class FloatService : Service() {
     private fun ansOptBox(lines: List<Pair<Rect, String>>, opts: List<AnsOpt>, k: Int, sw: Int, sh: Int, limitTop: Float = Float.MAX_VALUE): Rect {
         val o = lines[opts[k].idx].first
         val lh = maxOf(o.height(), dp(14))
-        val lo = o.top - lh * 0.6f
-        val hi = if (k + 1 < opts.size) lines[opts[k + 1].idx].first.top - lh * 0.6f else limitTop
+        // batas atas dekat: tulisan petunjuk di atas pilihan pertama ("Pilih semua jawaban yang benar") tidak ikut terkotak
+        val lo = o.top - lh * 0.3f
+        val tops = opts.map { lines[it.idx].first.top }
+        val gaps = tops.zipWithNext { a, b -> b - a }.filter { it > 0 }.sorted()
+        val medGap = if (gaps.isNotEmpty()) gaps[gaps.size / 2] else 0
+        // pilihan terakhir dibatasi setinggi jarak antar pilihan, supaya tombol Sebelumnya/Berikutnya di bawahnya tidak ikut terkotak
+        val hi = if (k + 1 < opts.size) lines[opts[k + 1].idx].first.top - lh * 0.6f
+        else minOf(limitTop, if (medGap > 0) o.top + medGap - lh * 0.6f else Float.MAX_VALUE)
         val optIdx = opts.map { it.idx }.toSet()
         val u = Rect(o)
         for ((i, l) in lines.withIndex()) {
@@ -3010,7 +3037,7 @@ class FloatService : Service() {
             if (r.top > u.bottom + lh) continue // sudah terputus dari pilihan ini
             u.union(r)
         }
-        val pad = dp(6)
+        val pad = dp(3)
         return Rect(
             (u.left - pad).coerceAtLeast(0), (u.top - pad).coerceAtLeast(0),
             (u.right + pad).coerceAtMost(sw), (u.bottom + pad).coerceAtMost(sh)
@@ -3069,7 +3096,7 @@ class FloatService : Service() {
             if (rect != null) {
                 val frame = View(c).apply {
                     background = GradientDrawable().apply {
-                        setColor(0x2222C55E)
+                        setColor(0x1822C55E)
                         setStroke(dp(3), green)
                         cornerRadius = dp(8).toFloat()
                     }
