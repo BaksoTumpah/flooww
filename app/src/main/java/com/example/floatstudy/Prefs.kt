@@ -79,9 +79,72 @@ object Prefs {
         sp(c).edit().putString("ansHist", a.toString()).apply()
     }
 
+    /** Catat soal dan jawaban AI. Jawaban boleh kosong (AI tidak menjawab): yang dicatat soalnya saja. Soal kosong tidak dicatat. */
     fun addHistory(c: Context, src: String, q: String, a: String) {
-        if (a.isBlank()) return
+        if (q.isBlank() && a.isBlank()) return
+        if (a.isBlank() && q != "(gambar)" && !looksLikeQuestion(q)) return
         setHistory(c, listOf(Hist(System.currentTimeMillis(), src, q.trim(), a.trim())) + history(c))
+    }
+
+    private val HEAD_LINES = listOf(
+        // "Soal 3", "Soal 3 dari 20", "Question 3/20", "No. 3"
+        Regex("^(soal|pertanyaan|question|quiz|kuis|nomor|no)\\.?\\s*\\d{0,3}(\\s*(dari|of|/)\\s*\\d{1,3})?\\s*[:.\\-]?$", RegexOption.IGNORE_CASE),
+        Regex("^\\d{1,3}\\s*(/|dari|of)\\s*\\d{1,3}$", RegexOption.IGNORE_CASE),
+        // jam / hitung mundur / waktu
+        Regex("^\\d{1,2}[:.]\\d{2}([:.]\\d{2})?(\\s?(am|pm))?$", RegexOption.IGNORE_CASE),
+        Regex("^(sisa )?waktu\\b.{0,25}$", RegexOption.IGNORE_CASE),
+        Regex("^(halaman|page|skor|score|nilai|poin|bobot)\\b.{0,20}$", RegexOption.IGNORE_CASE),
+        // tombol navigasi
+        Regex("^(kembali|lanjut|lanjutkan|selanjutnya|sebelumnya|next|previous|prev|back|submit|kirim|selesai|simpan|tutup|menu|daftar soal|tandai|ragu-ragu|akhiri|mulai|keluar|home)$", RegexOption.IGNORE_CASE),
+        Regex("^\\d{1,3}\\s*%$"),
+        Regex("^\\d{1,3}$"),
+        // bilah browser dan alamat web
+        Regex("^(aktifkan/nonaktifkan )?brave (shields|rewards).*$", RegexOption.IGNORE_CASE),
+        Regex("^kelola brave .*$", RegexOption.IGNORE_CASE),
+        Regex("^(https?://)?[\\w-]+(\\.[\\w-]+)+(/\\S*)?$", RegexOption.IGNORE_CASE),
+        // header halaman ujian
+        Regex("^jenis soal\\b.*$", RegexOption.IGNORE_CASE),
+        Regex("^(daftar soal|sisa waktu|soal nomor\\s*\\d*|pilihan ganda( kompleks)?|benar salah|pernyataan benar salah|tampilan soal|petunjuk)$", RegexOption.IGNORE_CASE),
+        Regex("^.{2,60}\\s[·•|]\\s(x|xi|xii|vii|viii|ix|[1-9][0-2]?)\\s?[a-z0-9 ]{0,4}$", RegexOption.IGNORE_CASE),
+        Regex("^(sas|pas|pts|uts|uas|ulangan|ujian|penilaian)\\b[\\w\\s-]{0,30}$", RegexOption.IGNORE_CASE),
+        // judul halaman huruf besar semua (mis. PENDIDIKAN PANCASILA); huruf pilihan tunggal (A, B) tidak ikut
+        Regex("^[A-Z]{3,}( [A-Z0-9./&-]+)+$")
+    )
+
+    /** Baris header/tombol/alamat web yang bukan bagian soal. */
+    fun isHeaderLine(l: String): Boolean = HEAD_LINES.any { it.matches(l.trim()) }
+
+    /** Teks layar yang tidak mirip soal sama sekali (layar beranda, daftar aplikasi): tidak dicatat. Perlu minimal satu baris berkalimat. */
+    fun looksLikeQuestion(clean: String): Boolean =
+        clean.split('\n').any { l -> l.trim().split(Regex("\\s+")).size >= 4 }
+
+    /**
+     * Ambil isi soalnya saja dari teks layar: buang baris header dan tombol (Soal 3 dari 20, jam, sisa waktu, Lanjut, ...),
+     * dan awalan "Soal 3:" di baris pertama. Bila semuanya terbuang, teks asli dikembalikan.
+     */
+    fun cleanQuestion(raw: String): String {
+        val lines = raw.replace("\r", "").split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val keep = lines.filter { l -> HEAD_LINES.none { it.matches(l) } }.toMutableList()
+        if (keep.isNotEmpty()) {
+            keep[0] = keep[0].replace(Regex("^(soal|pertanyaan|question)\\s*(no\\.?\\s*)?\\d{1,3}\\s*[:.)\\-]\\s*", RegexOption.IGNORE_CASE), "")
+        }
+        val out = keep.joinToString("\n").trim()
+        return out.ifBlank { raw.trim() }.take(1500)
+    }
+
+    // ---------- peringatan rekam: bubble merah berkedip bila kamera atau mikrofon dipakai aplikasi lain ----------
+
+    /** Notifikasi bila ada versi baru flooww (dicek berkala selama bubble menyala). */
+    fun updateNotify(c: Context): Boolean = sp(c).getBoolean("updNotify", true)
+
+    fun setUpdateNotify(c: Context, on: Boolean) {
+        sp(c).edit().putBoolean("updNotify", on).apply()
+    }
+
+    fun recAlert(c: Context): Boolean = sp(c).getBoolean("recAlert", true)
+
+    fun setRecAlert(c: Context, on: Boolean) {
+        sp(c).edit().putBoolean("recAlert", on).apply()
     }
 
     // ---------- hemat kuota: Tanya AI, OCR, dan Answer kirim teks saja bila teks layar terbaca ----------
@@ -213,11 +276,11 @@ object Prefs {
 
     // ---------- aplikasi yang dipasang di menu Apps ----------
 
-    /** Aksi gestur bubble. Indeks 0 = tidak ada, 1 = buka menu, 2..11 = alat menu (id alat = indeks - 2). */
-    val GESTURE_NAMES = listOf(
-        "Tidak ada", "Buka menu", "Tanya AI", "Salin", "Terjemah", "Screenshot",
-        "Browser", "Kalkulator", "Auto Clicker", "Apps", "Catatan", "Galeri", "Matikan bubble"
-    )
+    /** Aksi gestur bubble. Indeks 0 = tidak ada, 1 = buka menu, 2.. = semua alat menu (id alat = indeks - 2, sama dengan MENU_NAMES). */
+    val GESTURE_NAMES: List<String> get() = listOf("Tidak ada", "Buka menu") + MENU_NAMES.map { if (it == "Matikan") "Matikan bubble" else it } + "Deteksi rekam: nyala/mati"
+
+    /** Pilihan gestur terakhir: menghidupkan atau mematikan deteksi rekam kamera dan mikrofon. */
+    val GESTURE_REC: Int get() = GESTURE_NAMES.size - 1
     private val gestureKeys = listOf("gTap", "gDouble", "gLong", "gUp", "gDown", "gSide")
     private val gestureDefs = intArrayOf(1, 2, 0, 0, 0, 0)
 
@@ -229,8 +292,36 @@ object Prefs {
 
     /** Chat dan Auto Jawab dihapus: pilihan gestur lama digeser ke urutan baru (yang menunjuk fitur terhapus jadi "Tidak ada"). */
     private fun migrateGestures(c: Context) {
+        migrateGestures5(c)
         val sp = sp(c)
-        if (sp.getBoolean("gmig3", false)) return
+        if (!sp.getBoolean("gmig6", false)) {
+            // tile Rekam soal (id 15) dihapus: pilihan gestur itu (17) jadi "Tidak ada", "Deteksi rekam" pindah dari 18 ke 17
+            val e6 = sp.edit()
+            for (k in gestureKeys) when (sp.getInt(k, -1)) {
+                17 -> e6.putInt(k, 0)
+                18 -> e6.putInt(k, 17)
+            }
+            e6.putBoolean("gmig6", true).apply()
+        }
+    }
+
+    private fun migrateGestures5(c: Context) {
+        val sp = sp(c)
+        if (sp.getBoolean("gmig4", false) && !sp.getBoolean("gmig5", false)) {
+            // tile Rekam soal (id 15) menambah satu pilihan: "Deteksi rekam" pindah dari 17 ke 18
+            val e5 = sp.edit()
+            for (k in gestureKeys) if (sp.getInt(k, -1) == 17) e5.putInt(k, 18)
+            e5.putBoolean("gmig5", true).apply()
+            return
+        }
+        if (sp.getBoolean("gmig4", false)) return
+        if (sp.getBoolean("gmig3", false)) {
+            // daftar sekarang memuat semua alat; "Matikan bubble" lama (12) pindah ke 14
+            val e4 = sp.edit()
+            for (k in gestureKeys) if (sp.getInt(k, -1) == 12) e4.putInt(k, 14)
+            e4.putBoolean("gmig4", true).apply()
+            return
+        }
         val e = sp.edit()
         val v2 = !sp.getBoolean("gmig2", false)
         for (k in gestureKeys) {
@@ -245,9 +336,10 @@ object Prefs {
             }
             // Catatan dan Galeri disisipkan sebelum "Matikan bubble"
             if (v == 10) v = 12
+            if (v == 12) v = 14
             e.putInt(k, v)
         }
-        e.putBoolean("gmig2", true).putBoolean("gmig3", true).apply()
+        e.putBoolean("gmig2", true).putBoolean("gmig3", true).putBoolean("gmig4", true).putBoolean("gmig5", true).apply()
     }
 
     fun setGesture(c: Context, g: Int, v: Int) {
@@ -284,9 +376,11 @@ object Prefs {
             .filter { it in MENU_NAMES.indices }.distinct()
         val missing = MENU_DEF_ORDER.filter { it !in saved }
         // tile baru (mis. Kamera) disisipkan sebelum Matikan agar Matikan tetap di ujung
-        val off = saved.indexOf(OFF_ID)
-        return if (off >= 0 && missing.isNotEmpty()) saved.take(off) + missing.filter { it != OFF_ID } + saved.drop(off)
-        else saved + missing
+        val res = saved.toMutableList()
+        val rest = missing
+        val off = res.indexOf(OFF_ID)
+        return if (off >= 0 && rest.isNotEmpty()) res.take(off) + rest.filter { it != OFF_ID } + res.drop(off)
+        else res + rest
     }
 
     /** Posisi dan ukuran terakhir kotak OCR: x, y, lebar, tinggi dalam piksel. Null bila belum pernah diatur. */

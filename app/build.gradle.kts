@@ -22,6 +22,8 @@ android {
         versionName = "34"
         // alamat Firebase Realtime Database (data trial) dan berkas info pembaruan; bisa diisi lewat env CI
         buildConfigField("String", "TRIAL_DB_URL", "\"" + (System.getenv("FLOOWW_DB_URL") ?: "") + "\"")
+        // versi uji ("flooww uji", buildType uji) memakai sistem pembaruan sendiri dan tidak terkena batas versi lisensi
+        buildConfigField("boolean", "IS_UJI", "false")
         buildConfigField("String", "UPDATE_URL", "\"" + (System.getenv("FLOOWW_UPDATE_URL") ?: "") + "\"")
     }
 
@@ -71,6 +73,25 @@ android {
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("flooww")
+        }
+        // "flooww uji": aplikasi terpisah (com.example.floatstudy.uji, ikon kuning) untuk menguji cabang uji.
+        // Dibangun dengan: gradle :app:assembleUji -Puniversal -PujiVersion=<nomor>
+        create("uji") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".uji"
+            buildConfigField("boolean", "IS_UJI", "true")
+            matchingFallbacks += listOf("release")
+        }
+    }
+
+    // nomor versi uji dari luar (nomor run CI) supaya selalu naik dan terpisah dari versi flooww
+    androidComponents {
+        onVariants(selector().withBuildType("uji")) { v ->
+            val n = project.findProperty("ujiVersion")?.toString()?.toIntOrNull()
+            if (n != null) v.outputs.forEach {
+                it.versionCode.set(n)
+                it.versionName.set("uji-$n")
+            }
         }
     }
     packaging {

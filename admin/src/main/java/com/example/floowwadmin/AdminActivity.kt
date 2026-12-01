@@ -354,6 +354,9 @@ class AdminActivity : Activity() {
             editing = null
             msg.text = ""
             result.removeAllViews()
+            val pinBox = vbox()
+            result.addView(pinBox)
+            makePin(lic, pinBox)
             result.addView(card(
                 "Lisensi siap",
                 label("Untuk ${lic.name.ifBlank { "pembeli" }} · ID ${lic.id} · berlaku sampai versi ${lic.maxV} · " +
@@ -397,6 +400,50 @@ class AdminActivity : Activity() {
         content.addView(result)
     }
 
+    /** Buat PIN aktivasi (7 hari) di Firebase, simpan di data pembeli, catat ke spreadsheet, lalu tampilkan di [box]. */
+    private fun makePin(lic: Lic, box: LinearLayout) {
+        box.removeAllViews()
+        if (!Store.cleanupReady(this)) {
+            box.addView(card("PIN aktivasi", label("PIN belum bisa dibuat: isi alamat dan rahasia database di tab Lainnya. Sementara itu bagikan lisensi panjang di bawah.", 13f)))
+            return
+        }
+        val status = label("Membuat PIN...", 13f, Ui.ACCENT)
+        box.addView(card("PIN aktivasi", status))
+        Thread {
+            val (l2, err) = Store.publishPin(this, lic)
+            var sheetErr: String? = null
+            if (l2 != null) {
+                Store.setLicenses(this, Store.licenses(this).map { if (it.id == l2.id) l2 else it })
+                if (Store.sheetReady(this)) sheetErr = Store.sendSheet(this, l2)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                box.removeAllViews()
+                if (l2 == null) {
+                    box.addView(card("PIN aktivasi", label("Gagal: $err", 13f, Ui.ACCENT), spaced(btn("Coba lagi", true) { makePin(lic, box) })))
+                    return@runOnUiThread
+                }
+                val text = "PIN aktivasi flooww: ${l2.pin}\nBerlaku ${Store.PIN_DAYS} hari (sampai ${fmt.format(Date(l2.pinExp))}). Buka flooww, tempel PIN ini di kolom lisensi, lalu ketuk Aktifkan. Perlu internet."
+                box.addView(card(
+                    "PIN aktivasi",
+                    spaced(TextView(this).apply {
+                        this.text = l2.pin
+                        textSize = 32f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(p.on)
+                        gravity = Gravity.CENTER
+                        setTextIsSelectable(true)
+                    }),
+                    label("Berlaku ${Store.PIN_DAYS} hari, sampai ${fmt.format(Date(l2.pinExp))}. Sekali pakai, hanya di perangkat ${l2.device}." +
+                        (if (Store.sheetReady(this)) (if (sheetErr == null) " Tercatat di spreadsheet." else " Spreadsheet gagal: $sheetErr") else ""), 13f),
+                    row(btn("Salin PIN", true) { copy("PIN", l2.pin) }, btn("Bagikan PIN") { share(text) }),
+                    spaced(btn("Bagikan PIN + lisensi panjang") { share(text + "\n\nAtau lisensi panjang (tempel di kolom lisensi):\n" + l2.token) }),
+                    spaced(btn("Buat PIN baru") { makePin(l2, box) })
+                ))
+            }
+        }.start()
+    }
+
     // ---------- tab Pembeli ----------
 
     private fun buyersTab() {
@@ -415,11 +462,21 @@ class AdminActivity : Activity() {
                     if (l.school.isNotBlank() || l.cls.isNotBlank()) appendLine(listOf(l.school, l.cls).filter { it.isNotBlank() }.joinToString(", "))
                     if (l.phone.isNotBlank()) appendLine("HP ${l.phone}")
                     append("Perangkat ${l.device}\nID ${l.id} · ${fmt.format(Date(l.issued))}\nBerlaku sampai versi kode ${l.maxV}")
+                    if (l.pin.isNotBlank()) append("\nPIN ${l.pin} · " + if (System.currentTimeMillis() > l.pinExp) "kedaluwarsa" else "sampai ${fmt.format(Date(l.pinExp))}")
                 }
+                val pinBox = vbox()
                 list.addView(card(
                     l.name.ifBlank { "(tanpa nama)" },
                     label(detail),
                     row(btn("Salin") { copy("lisensi", l.token) }, btn("Bagikan") { share(l.token) }),
+                    row(btn("PIN baru") { makePin(l, pinBox) }, btn("Cek PIN") {
+                        if (l.pin.isBlank()) { toast("Belum ada PIN"); return@btn }
+                        Thread {
+                            val st = Store.pinStatus(this, l.pin)
+                            runOnUiThread { toast(when (st) { "aktif" -> "PIN sudah dipakai (aktif)"; "baru" -> "PIN belum dipakai"; else -> "PIN tidak ada di server" }) }
+                        }.start()
+                    }),
+                    pinBox,
                     row(btn("Edit") { editing = l; showTab(0); content.removeAllViews(); createTab(l) }, btn("Hapus") {
                         android.app.AlertDialog.Builder(this).setMessage("Hapus lisensi ${l.name.ifBlank { l.id }}? Pembeli tidak kehilangan akses karena lisensinya tetap sah di HP-nya.")
                             .setPositiveButton("Hapus") { _, _ -> Store.setLicenses(this, Store.licenses(this).filter { it.id != l.id }); render() }
@@ -534,6 +591,25 @@ class AdminActivity : Activity() {
                     Thread {
                         val fail = all.count { Store.deleteTrial(this, it.device) != null }
                         runOnUiThread { toast(if (fail == 0) "Selesai: ${all.size} catatan dihapus" else "$fail dari ${all.size} gagal") }
+                    }.start()
+                }
+            )
+        ))
+        val shUrl = Ui.field(this, "Alamat web app Apps Script (https://script.google.com/...)").apply { setText(Store.sheetUrl(this@AdminActivity)) }
+        val shSecret = Ui.field(this, "Kata rahasia spreadsheet").apply { setText(Store.sheetSecret(this@AdminActivity)) }
+        content.addView(card(
+            "Spreadsheet pembeli (opsional)",
+            label("Bila diisi, tiap lisensi/PIN baru dicatat sebagai baris di Google Sheet Anda (nama, HP, sekolah, kelas, ID, kode perangkat, PIN, kedaluwarsa PIN, status aktif). Panduan: berkas firebase/apps-script/Code.gs di repo. PIN dan lisensi butuh alamat database dan rahasia di kartu atas."),
+            spaced(shUrl), spaced(shSecret),
+            row(
+                btn("Simpan", true) { Store.setSheet(this, shUrl.text.toString(), shSecret.text.toString()); toast("Tersimpan") },
+                btn("Kirim semua pembeli") {
+                    Store.setSheet(this, shUrl.text.toString(), shSecret.text.toString())
+                    if (!Store.sheetReady(this)) { toast("Isi alamat dan kata rahasia dulu"); return@btn }
+                    val all = Store.licenses(this)
+                    Thread {
+                        val fail = all.count { Store.sendSheet(this, it) != null }
+                        runOnUiThread { toast(if (fail == 0) "Selesai: ${all.size} baris" else "$fail dari ${all.size} gagal") }
                     }.start()
                 }
             )

@@ -497,15 +497,15 @@ class MainActivity : Activity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     val li = License.info(this)
                     val cur = BuildConfig.VERSION_NAME.ifBlank { BuildConfig.VERSION_CODE.toString() }
-                    // popup muncul setiap aplikasi dibuka selama ada versi baru, tanpa "lewati"
+                    // popup muncul setiap aplikasi dibuka selama masih ada versi baru
                     fun popup(i: Updater.Info) = UpdateDialog.show(
-                        this, i, "flooww", cur, Prefs.bubbleColor(this),
+                        this, i, if (BuildConfig.IS_UJI) "flooww uji" else "flooww", cur, Prefs.bubbleColor(this),
                         onLater = { }, onStatus = { t -> msg.text = t }
                     )
                     when {
                         info.version <= BuildConfig.VERSION_CODE -> msg.text = "Versi ${BuildConfig.VERSION_NAME}. Sudah yang terbaru." + changelog(info)
                         li == null -> msg.text = "Versi ${info.version} tersedia. Masukkan lisensi dulu untuk memperbarui." + changelog(info)
-                        li.maxVersion in 1 until info.version -> {
+                        !BuildConfig.IS_UJI && li.maxVersion in 1 until info.version -> {
                             val warn = "Lisensi Anda berlaku sampai versi ${li.maxVersion}. Versi ${info.version} butuh lisensi baru dari admin. Versi yang terpasang tetap bisa dipakai."
                             msg.text = "Versi ${info.version} tersedia, di luar jatah lisensi (sampai versi ${li.maxVersion}). Hubungi admin." + changelog(info)
                             popup(Updater.Info(info.version, info.url, warn + "\n\n" + info.notes, info.sha256))
@@ -786,10 +786,10 @@ class MainActivity : Activity() {
             setTextColor(p.muted)
             setPadding(0, dp(8), 0, dp(4))
         }
-        val input = Ui.field(this, "Tempel lisensi dari admin", true)
+        val input = Ui.field(this, "Tempel lisensi atau PIN dari admin", true)
         fun tryActivate(tok: String) {
-            val err = License.activate(this, tok)
-            if (err == null) recreate() else msg.text = err
+            if (License.looksLikePin(tok)) msg.text = "Memeriksa PIN..."
+            License.activateAny(this, tok) { err -> if (err == null) recreate() else msg.text = err }
         }
         col.addView(card("1. Kode perangkat",
             TextView(this).apply {
@@ -823,16 +823,59 @@ class MainActivity : Activity() {
                 }
             )
         ))
-        col.addView(card("2. Lisensi",
-            input,
-            row(
-                Ui.button(this, "Tempel dari salinan", false) {
+        val (pinView, pinEdit) = Ui.pinBoxes(this, Ui.accentText(p, Prefs.bubbleColor(this)))
+        val pinPart = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@MainActivity).apply {
+                text = "Masukkan PIN 6 karakter dari admin. Perlu internet, berlaku 7 hari sejak dibuat."
+                textSize = 13f
+                setTextColor(p.muted)
+                setPadding(0, dp(4), 0, dp(10))
+            })
+            addView(pinView)
+            addView(spaced(row(
+                Ui.button(this@MainActivity, "Tempel PIN", false) {
                     val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+                    val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
+                    if (t.isBlank()) msg.text = "Belum ada teks yang disalin." else pinEdit.setText(Ui.extractPin(t))
+                },
+                Ui.button(this@MainActivity, "Aktifkan", true) {
+                    val t = pinEdit.text.toString()
+                    if (t.length != 6) msg.text = "PIN harus 6 karakter." else tryActivate(t)
+                }
+            )))
+        }
+        val licPart = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(TextView(this@MainActivity).apply {
+                text = "Tempel lisensi panjang dari admin."
+                textSize = 13f
+                setTextColor(p.muted)
+                setPadding(0, dp(4), 0, dp(10))
+            })
+            addView(input)
+            addView(spaced(row(
+                Ui.button(this@MainActivity, "Tempel", false) {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
                     if (t.isBlank()) msg.text = "Belum ada teks yang disalin." else input.setText(t)
                 },
-                Ui.button(this, "Aktifkan", true) { tryActivate(input.text.toString()) }
-            ),
+                Ui.button(this@MainActivity, "Aktifkan", true) { tryActivate(input.text.toString()) }
+            )))
+        }
+        col.addView(card("2. Aktivasi",
+            TextView(this).apply {
+                text = "Aktivasi lewat"
+                textSize = 13f
+                setTextColor(p.muted)
+                setPadding(0, 0, 0, dp(6))
+            },
+            Ui.segmented(this, listOf("PIN", "LISENSI")) { i ->
+                pinPart.visibility = if (i == 0) View.VISIBLE else View.GONE
+                licPart.visibility = if (i == 1) View.VISIBLE else View.GONE
+            },
+            pinPart, licPart,
             msg
         ))
         if (canBack) col.addView(Ui.button(this, "Kembali", false) { recreate() })

@@ -186,6 +186,130 @@ object Ui {
         }
     }
 
+
+
+    /** Pilihan dua sisi ala "Masuk pakai": wadah bulat berwarna lembut, pilihan aktif berupa pil gelap. */
+    fun segmented(c: Context, names: List<String>, onSelect: (Int) -> Unit): android.view.View {
+        val p = pal(c)
+        val cells = ArrayList<TextView>()
+        val wrap = android.widget.LinearLayout(c).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            background = round(p.field, dp(c, 26f), p.outline, dp(c, 2f))
+            setPadding(dp(c, 5f), dp(c, 5f), dp(c, 5f), dp(c, 5f))
+        }
+        fun paint(sel: Int) {
+            cells.forEachIndexed { i, t ->
+                if (i == sel) {
+                    t.background = round(p.on, dp(c, 22f))
+                    t.setTextColor(p.surface)
+                } else {
+                    t.background = null
+                    t.setTextColor(p.on)
+                }
+            }
+        }
+        names.forEachIndexed { i, n ->
+            val t = TextView(c).apply {
+                text = n
+                textSize = 15f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setOnClickListener { paint(i); onSelect(i) }
+            }
+            cells.add(t)
+            wrap.addView(t, android.widget.LinearLayout.LayoutParams(0, dp(c, 44f), 1f))
+        }
+        paint(0)
+        return wrap
+    }
+
+    /** Ambil PIN 6 karakter dari teks yang disalin (mis. "PIN aktivasi flooww: ABC234 ..."). */
+    fun extractPin(raw: String): String {
+        Regex("PIN[^A-Za-z0-9]{0,20}([A-Za-z0-9]{6})", RegexOption.IGNORE_CASE).find(raw)?.let { return it.groupValues[1].uppercase() }
+        return raw.filter { it.isLetterOrDigit() }.uppercase().take(6)
+    }
+
+    /**
+     * Kolom PIN bergaya OTP: enam kotak, kotak aktif diberi garis aksen. Sebuah EditText transparan di atasnya menerima ketikan
+     * (keyboard sistem atau keyboard flooww). Mengembalikan tampilan dan EditText-nya.
+     */
+    fun pinBoxes(c: Context, accent: Int): Pair<android.view.View, EditText> {
+        val p = pal(c)
+        val boxes = ArrayList<TextView>()
+        val row = android.widget.LinearLayout(c).apply { orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        for (i in 0 until 6) {
+            if (i == 3) row.addView(TextView(c).apply {
+                text = "–"
+                textSize = 22f
+                gravity = Gravity.CENTER
+                setTextColor(p.muted)
+            }, android.widget.LinearLayout.LayoutParams(dp(c, 14f), dp(c, 58f)))
+            val t = TextView(c).apply {
+                textSize = 28f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setTextColor(p.on)
+                includeFontPadding = false
+            }
+            boxes.add(t)
+            row.addView(t, android.widget.LinearLayout.LayoutParams(0, dp(c, 58f), 1f).apply { setMargins(dp(c, 3f), 0, dp(c, 3f), 0) })
+        }
+        val edit = EditText(c).apply {
+            background = null
+            setTextColor(0x00000000)
+            isCursorVisible = false
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            filters = arrayOf(
+                android.text.InputFilter { s, a, b, _, _, _ ->
+                    val sb = StringBuilder()
+                    for (k in a until b) if (s[k].isLetterOrDigit()) sb.append(s[k].uppercaseChar())
+                    sb.toString()
+                },
+                android.text.InputFilter.LengthFilter(6)
+            )
+            contentDescription = "PIN 6 karakter"
+        }
+        var lastLen = 0
+        fun paint() {
+            val s = edit.text.toString()
+            boxes.forEachIndexed { i, t ->
+                val filled = i < s.length
+                val active = i == minOf(s.length, 5) && edit.hasFocus() && !(filled && s.length == 6)
+                t.text = if (filled) s[i].toString() else if (active) "_" else "·"
+                t.setTextColor(if (filled) p.on else if (active) accent else p.muted)
+                t.background = when {
+                    filled -> round(withAlpha(accent, 0.16f), dp(c, 14f), accent, dp(c, 2f))
+                    active -> round(p.field, dp(c, 14f), accent, dp(c, 3f))
+                    else -> dent(c, p.field, dp(c, 14f))
+                }
+                // kotak yang baru terisi membesar sebentar
+                if (filled && i == s.length - 1 && s.length > lastLen) {
+                    t.scaleX = 0.8f
+                    t.scaleY = 0.8f
+                    t.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                }
+            }
+            lastLen = s.length
+        }
+        edit.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                paint()
+                s?.let { edit.setSelection(it.length) }
+            }
+        })
+        edit.setOnFocusChangeListener { _, _ -> paint() }
+        paint()
+        val box = android.widget.FrameLayout(c).apply {
+            addView(row, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(edit, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 58f)))
+        }
+        return box to edit
+    }
+
     fun icon(c: Context, res: Int, tint: Int, sizeDp: Float): ImageView =
         ImageView(c).apply {
             setImageResource(res)

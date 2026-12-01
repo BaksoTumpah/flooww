@@ -193,7 +193,7 @@ object License {
         if (tok.isBlank()) return State.NONE
         val info = parse(tok) ?: return State.BAD
         if (norm(info.device) != norm(deviceCode(c))) return State.WRONG_DEVICE
-        if (info.maxVersion in 1 until BuildConfig.VERSION_CODE) return State.TOO_NEW
+        if (!BuildConfig.IS_UJI && info.maxVersion in 1 until BuildConfig.VERSION_CODE) return State.TOO_NEW
         if (info.expires > 0 && trustedNow(c) > info.expires) return State.EXPIRED
         return State.OK
     }
@@ -209,11 +209,83 @@ object License {
     fun activate(c: Context, token: String): String? {
         val info = parse(token) ?: return "Lisensi tidak valid. Salin ulang dari admin, jangan sampai terpotong."
         if (norm(info.device) != norm(deviceCode(c))) return "Lisensi ini untuk perangkat lain. Kirim kode perangkat ini ke admin."
-        if (info.maxVersion in 1 until BuildConfig.VERSION_CODE) return "Lisensi tidak mencakup versi aplikasi ini. Hubungi admin."
+        if (!BuildConfig.IS_UJI && info.maxVersion in 1 until BuildConfig.VERSION_CODE) return "Lisensi tidak mencakup versi aplikasi ini. Hubungi admin."
         if (info.expires > 0 && trustedNow(c) > info.expires) return "Lisensi ini sudah kedaluwarsa. Hubungi admin untuk lisensi baru."
         Prefs.sp(c).edit().putString("license", token.trim().filter { !it.isWhitespace() }).putBoolean("had_license", true).apply()
         Prefs.setUserName(c, info.name)
         return null
+    }
+
+
+    // ---------- aktivasi lewat PIN 6 karakter ----------
+
+    private val PIN_RE = Regex("^[A-HJ-NP-Z2-9]{6}$")
+
+    /** Teks yang ditempel berbentuk PIN (6 karakter), bukan lisensi panjang. */
+    fun looksLikePin(s: String) = PIN_RE.matches(norm(s))
+
+    private fun http(method: String, url: String, body: String? = null): Triple<Int, String, Long> {
+        val h = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        h.requestMethod = method
+        h.connectTimeout = 8000
+        h.readTimeout = 8000
+        h.useCaches = false
+        try {
+            if (body != null) {
+                h.doOutput = true
+                h.setRequestProperty("Content-Type", "application/json")
+                h.outputStream.use { it.write(body.toByteArray()) }
+            }
+            val code = h.responseCode
+            val text = (if (code in 200..299) h.inputStream else h.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            val now = h.date
+            return Triple(code, text, now)
+        } finally {
+            h.disconnect()
+        }
+    }
+
+    /**
+     * Aktifkan dengan lisensi panjang (langsung) atau PIN 6 karakter (butuh internet; jalan di thread latar, hasil dikirim ke
+     * thread utama). done(null) = berhasil, selain itu pesan galat.
+     */
+    fun activateAny(c: Context, text: String, done: (String?) -> Unit) {
+        if (!looksLikePin(text)) {
+            done(activate(c, text))
+            return
+        }
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        Thread {
+            val err = try { activatePin(c, norm(text)) } catch (e: Exception) { "PIN butuh internet untuk diperiksa. Coba lagi." }
+            main.post { done(err) }
+        }.start()
+    }
+
+    private fun activatePin(c: Context, pin: String): String? {
+        val base = BuildConfig.TRIAL_DB_URL.trim().trimEnd('/')
+        if (!base.startsWith("https://")) return "Server belum diatur. Hubungi admin."
+        val url = "$base/pin/$pin.json"
+        val (code, body, srvNow) = http("GET", url)
+        if (code != 200) return "Server menolak ($code). Coba lagi nanti."
+        if (body.trim() == "null") return "PIN tidak ditemukan atau sudah diganti. Minta PIN baru ke admin."
+        val o = JSONObject(body)
+        val token = o.optString("token")
+        val dev = norm(deviceCode(c))
+        if (o.optString("dev") != dev) return "PIN ini untuk perangkat lain. Kirim kode perangkat ini ke admin."
+        if (srvNow > 0) noteServerTime(srvNow)
+        val mine = o.optString("status") == "aktif"
+        if (!mine && srvNow > 0 && srvNow > o.optLong("exp", 0L)) return "PIN sudah kedaluwarsa (berlaku 7 hari). Minta PIN baru ke admin."
+        // periksa lisensi dulu supaya PIN tidak hangus bila lisensinya ternyata tidak cocok
+        val info = parse(token) ?: return "Lisensi dari PIN tidak valid. Hubungi admin."
+        if (norm(info.device) != dev) return "Lisensi ini untuk perangkat lain. Kirim kode perangkat ini ke admin."
+        if (!BuildConfig.IS_UJI && info.maxVersion in 1 until BuildConfig.VERSION_CODE) return "Lisensi tidak mencakup versi aplikasi ini. Hubungi admin."
+        if (!mine) {
+            val claim = "{\"status\":\"aktif\",\"device\":\"$dev\",\"activatedAt\":{\".sv\":\"timestamp\"}}"
+            val (wc, _, _) = http("PATCH", url, claim)
+            if (wc == 401 || wc == 403) return "PIN baru saja dipakai atau kedaluwarsa. Minta PIN baru ke admin."
+            if (wc !in 200..299) return "Gagal mengaktifkan PIN ($wc). Coba lagi."
+        }
+        return activate(c, token)
     }
 
     fun message(s: State): String = when (s) {

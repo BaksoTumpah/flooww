@@ -211,10 +211,16 @@ class FloatService : Service() {
     private val cam: Cam by lazy {
         camInit = true
         Cam(this, ui, { m -> ui.post { toast(m) } }) {
-            try {
-                startActivity(Intent(this, MediaPermActivity::class.java).putExtra("kind", "cam").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            } catch (e: Exception) {
-                toast("Gagal meminta izin kamera")
+            permGate(
+                "Izin kamera belum aktif",
+                "Alat Kamera butuh akses kamera dan mikrofon.",
+                "Peringatan: bila izin diberikan sekarang, aplikasi di bawahnya dapat mendeteksi bahwa kamera dan mikrofon sedang dipakai."
+            ) {
+                try {
+                    startActivity(Intent(this, MediaPermActivity::class.java).putExtra("kind", "cam").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (e: Exception) {
+                    toast("Gagal meminta izin kamera")
+                }
             }
         }
     }
@@ -290,8 +296,102 @@ class FloatService : Service() {
         return START_STICKY
     }
 
-    /** Minta izin tangkap layar lewat layar transparan (tanpa membuka halaman penuh). */
+    /** Mirror belum aktif: tampilkan dialog izin flooww dulu (bukan dialog Android langsung). */
     private fun needProjection() {
+        permGate(
+            "Izin mirror belum aktif",
+            "Tangkap layar dipakai Screenshot, OCR, Tanya AI, dan Answer.",
+            "Peringatan: bila izin diberikan sekarang, aplikasi di bawahnya dapat mendeteksi bahwa layar sedang ditangkap."
+        ) { requestProjection() }
+    }
+
+    private var permGateView: View? = null
+
+    /**
+     * Dialog izin bawaan flooww (overlay, tidak mengambil fokus aplikasi di bawahnya).
+     * Dialog izin Android asli baru muncul bila pengguna menekan "Beri izin".
+     */
+    private fun permGate(title: String, what: String, why: String, onGo: () -> Unit) {
+        if (permGateView != null) return
+        fun close() {
+            permGateView?.let {
+                try {
+                    wm.removeView(it)
+                } catch (e: Exception) {
+                }
+            }
+            permGateView = null
+        }
+        fun chip(label: String, fill: Int, textColor: Int, onTap: () -> Unit) = TextView(c).apply {
+            text = label
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(textColor)
+            background = Ui.round(fill, dp(14))
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            setOnClickListener { onTap() }
+        }
+        val scrim = FrameLayout(c).apply { setBackgroundColor(0x66000000) }
+        val card = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.clay(c, P.surface, dp(22), 5f)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            isClickable = true
+            addView(TextView(c).apply {
+                text = title
+                textSize = 17f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(P.on)
+            })
+            addView(TextView(c).apply {
+                text = what
+                textSize = 13f
+                setTextColor(P.muted)
+                setPadding(0, dp(6), 0, dp(8))
+            })
+            // keterangan yang disorot: manfaat memberi izin sekarang
+            addView(TextView(c).apply {
+                text = why
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                background = Ui.round(0xFFC0392B.toInt(), dp(12))
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(14) })
+            addView(LinearLayout(c).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                addView(chip("Nanti", P.field, P.on) { close() })
+                addView(chip("Beri izin", accent, Ui.onAccent(accent)) {
+                    close()
+                    onGo()
+                }, LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(10) })
+            })
+        }
+        scrim.addView(card, FrameLayout.LayoutParams(minOf(resources.displayMetrics.widthPixels - dp(48), dp(320)), WRAP, Gravity.CENTER))
+        scrim.setOnClickListener { close() }
+        val lp = WindowManager.LayoutParams(
+            MATCH, MATCH, ovType,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or OVERLAY_FLAGS,
+            PixelFormat.TRANSLUCENT
+        )
+        permGateView = scrim
+        // tunggu jendela alat (Kamera/Galeri) selesai dipasang: jendela yang dipasang belakangan tampil paling atas
+        ui.postDelayed({
+            if (permGateView !== scrim) return@postDelayed
+            try {
+                wm.addView(scrim, lp)
+            } catch (e: Exception) {
+                permGateView = null
+                Diag.add(c, "dialog izin gagal dibuat: ${e.javaClass.simpleName}")
+                onGo()
+            }
+        }, 450L)
+    }
+
+    /** Minta izin mirror (tangkap layar) lewat layar transparan. Dipanggil dari dialog izin flooww (permGate). */
+    private fun requestProjection() {
         toast("Izinkan tangkap layar")
         try {
             startActivity(
@@ -529,13 +629,19 @@ class FloatService : Service() {
             textSize = 13f
             setTextColor(p.muted)
         }
-        val input = Ui.field(c, "Lisensi dari admin", true).apply {
+        val input = Ui.field(c, "Tempel lisensi panjang", true).apply {
             showSoftInputOnFocus = false
             maxLines = 3
             setOnTouchListener { _, ev ->
                 if (ev.action == MotionEvent.ACTION_UP) osk.show(TvTarget(this))
                 false
             }
+        }
+        val (pinView, pinEdit) = Ui.pinBoxes(c, Ui.accentText(p, Prefs.bubbleColor(c)))
+        pinEdit.showSoftInputOnFocus = false
+        pinEdit.setOnTouchListener { _, ev ->
+            if (ev.action == MotionEvent.ACTION_UP) osk.show(TvTarget(pinEdit))
+            false
         }
         val box = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
@@ -581,19 +687,53 @@ class FloatService : Service() {
             addView(Ui.colorButton(c, "Beli lisensi lewat WhatsApp", Ui.WA_GREEN, R.drawable.ic_wa) {
                 if (!License.openAdminWa(c, code)) msg.text = "WhatsApp tidak bisa dibuka. Salin ID HP lalu kirim manual ke admin."
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
-            addView(input, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
-            addView(LinearLayout(c).apply {
-                orientation = LinearLayout.HORIZONTAL
-                addView(Ui.button(c, "Tempel", false) {
-                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                    val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(c)?.toString().orEmpty()
-                    if (t.isBlank()) msg.text = "Belum ada teks yang disalin." else input.setText(t)
-                }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(6) })
-                addView(Ui.button(c, "Aktifkan", true) {
-                    val err = License.activate(c, input.text.toString())
-                    if (err == null) unlock() else msg.text = err
-                }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(6) })
-            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+            addView(TextView(c).apply {
+                text = "Aktivasi lewat"
+                textSize = 12f
+                setTextColor(p.muted)
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
+            val pinPart = LinearLayout(c).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(pinView, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+                addView(LinearLayout(c).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(Ui.button(c, "Tempel PIN", false) {
+                        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                        val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(c)?.toString().orEmpty()
+                        if (t.isBlank()) msg.text = "Belum ada teks yang disalin." else pinEdit.setText(Ui.extractPin(t))
+                    }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(6) })
+                    addView(Ui.button(c, "Aktifkan", true) {
+                        val t = pinEdit.text.toString()
+                        if (t.length != 6) msg.text = "PIN harus 6 karakter." else {
+                            msg.text = "Memeriksa PIN..."
+                            License.activateAny(c, t) { err -> if (err == null) unlock() else msg.text = err }
+                        }
+                    }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(6) })
+                }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+            }
+            val licPart = LinearLayout(c).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                addView(input, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+                addView(LinearLayout(c).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(Ui.button(c, "Tempel", false) {
+                        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                        val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(c)?.toString().orEmpty()
+                        if (t.isBlank()) msg.text = "Belum ada teks yang disalin." else input.setText(t)
+                    }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(6) })
+                    addView(Ui.button(c, "Aktifkan", true) {
+                        if (License.looksLikePin(input.text.toString())) msg.text = "Memeriksa PIN..."
+                        License.activateAny(c, input.text.toString()) { err -> if (err == null) unlock() else msg.text = err }
+                    }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(6) })
+                }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+            }
+            addView(Ui.segmented(c, listOf("PIN", "LISENSI")) { i ->
+                pinPart.visibility = if (i == 0) View.VISIBLE else View.GONE
+                licPart.visibility = if (i == 1) View.VISIBLE else View.GONE
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
+            addView(pinPart, LinearLayout.LayoutParams(MATCH, WRAP))
+            addView(licPart, LinearLayout.LayoutParams(MATCH, WRAP))
         }
         val lp = WindowManager.LayoutParams(
             resources.displayMetrics.widthPixels - dp(24), WRAP,
@@ -616,6 +756,8 @@ class FloatService : Service() {
         onMediaPerm = null
         onCamPerm = null
         if (camInit) cam.stop()
+        stopRec()
+        ui.removeCallbacks(updCheck)
         closeAnswer()
         Diag.add(this, "bubble dimatikan, aksesibilitas masih aktif: ${ClickService.instance != null}")
         hideAppPicker()
@@ -631,7 +773,7 @@ class FloatService : Service() {
             hidePanel()
             osk.hide()
             hideReadBox()
-            listOf<View?>(selector, target, bubble, lockView).forEach { v ->
+            listOf<View?>(selector, target, bubble, lockView, permGateView).forEach { v ->
                 v?.let {
                     try {
                         wm.removeView(it)
@@ -1172,6 +1314,68 @@ class FloatService : Service() {
         toast("Teks disalin")
     }
 
+    // ---------- peringatan rekam (kamera atau mikrofon dipakai aplikasi lain) ----------
+
+    private var recActive = false
+    private var lastBuzz = -1_000_000L
+    private var recAnim: android.animation.ValueAnimator? = null
+    private val rec: RecWatch by lazy {
+        RecWatch(c, { camInit && cam.busy() }) { a ->
+            // getar sekali saja; rekaman yang putus-nyambung dalam 2 menit tidak getar lagi
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (a && !recActive && Prefs.recAlert(c) && now - lastBuzz > 120_000L) {
+                lastBuzz = now
+                buzz()
+            }
+            recActive = a
+            applyRecBlink()
+        }
+    }
+
+    /** Getar singkat saat kamera atau mikrofon mulai dipakai aplikasi lain. */
+    @Suppress("DEPRECATION")
+    private fun buzz() {
+        try {
+            val v = c.getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator
+            v.vibrate(android.os.VibrationEffect.createOneShot(250, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun startRec() {
+        if (Prefs.recAlert(c)) rec.start() else stopRec()
+    }
+
+    private fun stopRec() {
+        try {
+            rec.stop()
+        } catch (e: Exception) {
+        }
+        recActive = false
+        applyRecBlink()
+    }
+
+    /** Merah dan berdenyut pelan (satu siklus 2 detik) selama ada rekaman; kembali normal setelah selesai. */
+    private fun applyRecBlink() {
+        recAnim?.cancel()
+        recAnim = null
+        val b = bubble ?: return
+        if (recActive && Prefs.recAlert(c)) {
+            applyBubble(false)
+            val base = pref(Setting.BUBBLE_ALPHA) / 100f
+            recAnim = android.animation.ValueAnimator.ofFloat(base, base * 0.3f).apply {
+                duration = 1000L
+                repeatMode = android.animation.ValueAnimator.REVERSE
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+                addUpdateListener { b.alpha = it.animatedValue as Float }
+                start()
+            }
+        } else {
+            applyBubble(false)
+        }
+    }
+
     // ---------- bubble ----------
 
     private fun showBubble() {
@@ -1220,6 +1424,8 @@ class FloatService : Service() {
         bubbleBg = bg
         bubbleLp = lp
         applyBubble()
+        startRec()
+        scheduleUpdateCheck()
     }
 
     /**
@@ -1241,6 +1447,7 @@ class FloatService : Service() {
             }
         }
         panelAttached = false
+        stopRec()
         bubble = null
         selector = null
         target = null
@@ -1268,11 +1475,17 @@ class FloatService : Service() {
         }
     }
 
-    /** Pilihan 0 tidak ada, 1 buka menu, 2..11 alat menu (id = pilihan - 2). */
+    /** Pilihan 0 tidak ada, 1 buka menu, 2.. alat menu (id = pilihan - 2, lihat Prefs.MENU_NAMES), terakhir = saklar deteksi rekam. */
     private fun runGesture(choice: Int) {
         when {
             choice == 0 -> {}
             choice == 1 -> if (menu != null) hideMenu() else showMenu()
+            choice == Prefs.GESTURE_REC -> {
+                val on = !Prefs.recAlert(c)
+                Prefs.setRecAlert(c, on)
+                startRec()
+                toast(if (on) "Deteksi rekam: nyala" else "Deteksi rekam: mati")
+            }
             else -> onMenuPick(choice - 2)
         }
     }
@@ -1302,7 +1515,7 @@ class FloatService : Service() {
         val shape = shapeNow()
         val (sw, _) = realSize()
         val onLeft = lp.x + lp.width / 2 < sw / 2
-        val col = if (clicking) 0xFFDC2626.toInt() else accent
+        val col = if (clicking || (recActive && Prefs.recAlert(c))) 0xFFDC2626.toInt() else accent
         // 0 bulat, 1 panah ramping di tepi, 2 garis tepi. vw/vh = bagian yang terlihat, ww/wh = jendela (area sentuh lebih lebar).
         val vw: Int
         val vh: Int
@@ -1417,7 +1630,7 @@ class FloatService : Service() {
     private fun layoutMenu(root: FrameLayout, b: View, animate: Boolean = true) {
         val sc = pref(Setting.MENU_SIZE) / 100f
         val tile = dpf(52f * sc)
-        val cell = dpf(74f * sc)
+        val cell = dpf(84f * sc)
         val pad = dpf(10f * sc)
         val barH = dpf(34f * sc)
         val cols = 2
@@ -1495,7 +1708,7 @@ class FloatService : Service() {
             }
             chunk.forEach { i ->
                 // tombol Live disorot (warna aksen penuh) selama terjemahan langsung menyala, normal bila mati
-                val liveOn = i == M_LIVE && ClickService.liveActive()
+                val liveOn = (i == M_LIVE && ClickService.liveActive())
                 val icon = ImageView(c).apply {
                     setImageResource(ICONS[i])
                     setColorFilter(if (liveOn) Ui.onAccent(accent) else accent)
@@ -1511,15 +1724,21 @@ class FloatService : Service() {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     setTextColor(if (liveOn) Ui.accentText(P, accent) else P.on)
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f * sc)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    letterSpacing = 0.02f
+                    includeFontPadding = false
+                    // ukuran menyesuaikan lebar kolom supaya judul utuh, tidak terpotong dan tidak mepet
+                    setAutoSizeTextTypeUniformWithConfiguration(
+                        (10f * sc).toInt().coerceAtLeast(9), (13f * sc).toInt().coerceAtLeast(10), 1, TypedValue.COMPLEX_UNIT_DIP
+                    )
+                    setPadding(dp(4), 0, dp(4), 0)
                 }
                 val item = LinearLayout(c).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
                     isClickable = true
                     addView(icon, LinearLayout.LayoutParams(tile, tile))
-                    addView(name, LinearLayout.LayoutParams(cell, WRAP).apply { topMargin = dp(3) })
+                    addView(name, LinearLayout.LayoutParams(cell, WRAP).apply { topMargin = dp(6) })
                 }
                 views[i] = item
                 lineOf[i] = line
@@ -1762,6 +1981,62 @@ class FloatService : Service() {
         val ok = ClickService.setLive(on) { m -> ui.post { toast(m) } }
         if (!ok) toast("Aktifkan layanan aksesibilitas flooww dulu di Pengaturan")
         else if (!on) toast("Live translate mati")
+    }
+
+    // ---------- Pemberitahuan versi baru ----------
+
+    private val updCheck = Runnable { checkUpdateNotify() }
+
+    /** Cek versi baru tak lama setelah bubble menyala, lalu tiap 6 jam selama bubble hidup. */
+    private fun scheduleUpdateCheck(delayMs: Long = 20_000L) {
+        ui.removeCallbacks(updCheck)
+        ui.postDelayed(updCheck, delayMs)
+    }
+
+    private fun checkUpdateNotify() {
+        scheduleUpdateCheck(2 * 3600_000L)
+        if (!Prefs.updateNotify(c)) return
+        Thread {
+            try {
+                val info = Updater.fetch(c)
+                Diag.add(c, "Cek update: server ${info.version}, terpasang ${BuildConfig.VERSION_CODE}")
+                if (info.version <= BuildConfig.VERSION_CODE) return@Thread
+                // lisensi tidak mencakup versi baru: pembaruan butuh lisensi baru, jadi tidak ditawarkan lewat notifikasi
+                val li = License.info(c)
+                if (!BuildConfig.IS_UJI && li != null && li.maxVersion in 1 until info.version) return@Thread
+                val sp = Prefs.sp(c)
+                val lastV = sp.getInt("updNotifV", 0)
+                val lastT = sp.getLong("updNotifT", 0L)
+                val now = System.currentTimeMillis()
+                // sekali untuk tiap versi baru; bila belum diperbarui, diingatkan lagi paling cepat tiap 24 jam
+                if (lastV == info.version && now - lastT < 24 * 3600_000L) return@Thread
+                val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                // izin notifikasi mati: notifikasi tidak akan terlihat, jadi beri tahu lewat toast dan ulangi nanti
+                if (!nm.areNotificationsEnabled()) {
+                    Diag.add(c, "Notifikasi update diblokir (izin notifikasi mati)")
+                    ui.post { toast("Update flooww tersedia: versi ${info.version}. Buka aplikasi flooww untuk memperbarui. (Izin notifikasi mati)") }
+                    return@Thread
+                }
+                sp.edit().putInt("updNotifV", info.version).putLong("updNotifT", now).apply()
+                nm.createNotificationChannel(NotificationChannel("update_new", "Versi baru flooww", NotificationManager.IMPORTANCE_DEFAULT))
+                val open = Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                val pi = android.app.PendingIntent.getActivity(
+                    c, 8, open, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                val name = if (BuildConfig.IS_UJI) "flooww uji" else "flooww"
+                val n = android.app.Notification.Builder(c, "update_new")
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("Update $name tersedia: versi ${info.version}")
+                    .setContentText("Ketuk untuk memperbarui sekarang. Terpasang: ${BuildConfig.VERSION_NAME}.")
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build()
+                nm.notify(9, n)
+                Diag.add(c, "Notifikasi update dikirim: versi ${info.version}")
+            } catch (e: Exception) {
+                Diag.add(c, "Notifikasi update gagal: ${e.javaClass.simpleName} ${e.message ?: ""}")
+            }
+        }.start()
     }
 
     // ---------- Baca: kotak seleksi, teks dalam kotak dibaca lewat aksesibilitas lalu dikirim ke AI ----------
@@ -2047,6 +2322,16 @@ class FloatService : Service() {
     private var ansGen = 0
     private var ansEngine: AnswerEngine? = null
     private var ansBox: FrameLayout? = null
+    private var ansSig = ""
+    private var ansExpired = false
+    private var ansShownAt = 0L
+
+    /** Kotak penunjuk hanya tampil 3 detik (atau sampai soal berganti); label jawaban di atas tetap. */
+    private val ansExpireRun = Runnable {
+        ansExpired = true
+        for (v in ansMovers) if (v !is TextView) v.visibility = View.GONE
+    }
+    private var ansFromText = false
     private var ansPrev: IntArray? = null
     private var ansDoneSig: IntArray? = null
     private var ansPending = false
@@ -2056,6 +2341,10 @@ class FloatService : Service() {
     private var ansLastLabel: String? = null
 
     private val ANS_OPT_RE = Regex("^\\s*[\\(\\[]?([A-Ea-e])\\s*[\\.\\)\\]:]\\s*(.*)$")
+    /** Balasan AI yang bukan jawaban ("soal tidak lengkap", "tidak terbaca", ...). */
+    private val ANS_BAD_RE = Regex("tidak (dapat |bisa |cukup )?(terbaca|dibaca|jelas|terlihat|lengkap|memadai|ada soal)|(soal|pilihan|teks)[^\\n]{0,20}(terpotong|tidak lengkap|kurang lengkap)|(tidak (dapat|bisa) (memberikan|mengisi|membantu|menjawab))|belum jelas|informasi[^\\n]{0,20}tidak lengkap|\\b(incomplete|unreadable|cannot read)\\b", RegexOption.IGNORE_CASE)
+    private val ANS_NOTE = "\nBila soal atau pilihan tampak terpotong atau kurang lengkap, tetap pilih jawaban yang paling mungkin. Jangan menulis keterangan seperti \"soal tidak lengkap\"."
+
     private val ANS_PROMPT_SHORT = "Ini soal jawaban singkat (isian, tanpa pilihan). Balas SATU baris saja, tanpa penjelasan, dengan format persis: " +
         "HASIL-ISIAN: [jawaban singkat saja]"
 
@@ -2150,6 +2439,7 @@ class FloatService : Service() {
             return
         }
         ClickService.onScroll = { dy, known -> ui.post { ansOnScroll(dy, known) } }
+        ClickService.onContent = { ui.post { ansOnContent() } }
         ansPill = pill
         ansPillLp = lp
         ansStartChip = start
@@ -2275,6 +2565,7 @@ class FloatService : Service() {
 
     private fun closeAnswer() {
         ClickService.onScroll = null
+        ClickService.onContent = null
         ansStop()
         ansPill?.let {
             try {
@@ -2397,7 +2688,7 @@ class FloatService : Service() {
             for (r in reps) {
                 val no = r.no.toIntOrNull() ?: continue
                 // balasan "tidak terbaca" bukan jawaban: jangan tampilkan labelnya
-                if (Regex("tidak (dapat |bisa )?(terbaca|dibaca|jelas|terlihat)", RegexOption.IGNORE_CASE).containsMatchIn(r.text)) continue
+                if (ANS_BAD_RE.containsMatchIn(r.text)) continue
                 val q = qs.firstOrNull { it.no == no }
                 val letters = ansLetters(r.text).first
                 val ok = q != null && letters.isNotEmpty() && q.opts.size >= 2 && !(letters.size >= 3 && letters.size >= q.opts.size)
@@ -2409,6 +2700,7 @@ class FloatService : Service() {
             ansAnsList = list
         }
         val items = ArrayList<Pair<Rect?, String>>()
+        val topLines = ArrayList<String>()
         for (a in ansAnsList) {
             val qi = qs.indexOfFirst { it.no == a.no }
             if (qi < 0) {
@@ -2429,15 +2721,19 @@ class FloatService : Service() {
             }
             val limit = if (qi + 1 < qs.size) lines[qs[qi + 1].idx].first.top - dp(4).toFloat() else Float.MAX_VALUE
             var found = false
+            val got = ArrayList<Char>()
             for ((ch, stored) in a.chosen) {
                 val k = q.opts.indexOfFirst { it.letter == ch && (stored.isBlank() || ansSame(it.text, stored)) }
                 if (k < 0) continue
                 found = true
-                val label = if (a.multi) "${a.no}. ✓ $ch" else "${a.no}. $ch" + (if (stored.isNotBlank()) ". " + stored.take(40) else "")
-                items.add(ansOptBox(lines, q.opts, k, bw, bh, limit) to label)
+                items.add(ansOptBox(lines, q.opts, k, bw, bh, limit) to "")
+                got.add(ch)
             }
+            if (found) topLines.add("${a.no}. ${got.joinToString(", ")}")
             if (!found && initial) items.add(anchor to "${a.no}. ${a.label}")
         }
+        // label jawaban di paling atas: nomor dan huruf saja
+        if (topLines.isNotEmpty()) items.add(null to topLines.joinToString("\n"))
         if (items.isEmpty()) {
             if (!initial) {
                 hideAnsBox()
@@ -2493,6 +2789,10 @@ class FloatService : Service() {
     }
 
     private fun ansAsk(src: AnsSrc, bmp: Bitmap?, gen: Int) {
+        ansFromText = src.fromText
+        ansExpired = false
+        ansShownAt = 0L
+        ui.removeCallbacks(ansExpireRun)
         ansSetStatus("Bertanya ke AI…")
         val multi = ansIsMulti(src.lines)
         if (src.lines.isEmpty()) {
@@ -2505,8 +2805,32 @@ class FloatService : Service() {
         // ada soal tapi tidak ada pilihan A, B, ... berarti jawaban singkat: AI hanya diminta satu jawaban singkat
         val hasOpts = ansFindOptions(src.lines).size >= 2
         val head = if (multi) ANS_MULTI_PROMPT else if (hasOpts) ANS_PROMPT else ANS_PROMPT_SHORT
-        val prompt = head + "\n\nTeks soal di layar (mungkin memuat teks menu):\n" + q
+        val prompt = head + ANS_NOTE + "\n\nTeks soal di layar (mungkin memuat teks menu):\n" + q
         ansSend(null, prompt, src, gen, multi)
+    }
+
+    /**
+     * Catat ke riwayat: hanya soal (tanpa header layar) dan jawaban AI. Banyak soal = satu entri per soal; tanpa jawaban = soal saja.
+     */
+    private fun ansRecord(src: AnsSrc, reps: List<AnswerEngine.Reply>, multi: Boolean) {
+        val lines = src.lines
+        if (multi) {
+            val qs = ansFindQuestions(lines)
+            // dari nomor terbesar ke terkecil supaya nomor 1 tampil paling atas
+            for (r in reps.sortedByDescending { it.no.toIntOrNull() ?: 0 }) {
+                val qi = qs.indexOfFirst { it.no.toString() == r.no }
+                if (qi < 0) continue
+                val end = if (qi + 1 < qs.size) qs[qi + 1].idx else lines.size
+                val qt = Prefs.cleanQuestion(lines.subList(qs[qi].idx, end).joinToString("\n") { it.second })
+                Prefs.addHistory(c, "Answer", qt, r.text)
+            }
+            return
+        }
+        // satu soal: mulai dari soal bernomor pertama bila ada (membuang header di atasnya)
+        val qs = ansFindQuestions(lines)
+        val from = if (qs.isNotEmpty()) qs[0].idx else 0
+        val qt = Prefs.cleanQuestion(lines.subList(from, lines.size).joinToString("\n") { it.second })
+        Prefs.addHistory(c, "Answer", qt, reps.lastOrNull()?.text ?: "")
     }
 
     private fun ansSend(b64: String?, prompt: String, src: AnsSrc, gen: Int, multi: Boolean = false) {
@@ -2516,6 +2840,7 @@ class FloatService : Service() {
         eng.ask(b64, prompt, multi, expect) { reps ->
             if (!ansRunning || gen != ansGen) return@ask
             if (reps == null || reps.isEmpty()) {
+                ansRecord(src, emptyList(), false)
                 ansFinish("AI tidak menjawab")
                 toast("Answer: AI tidak menjawab. Coba ganti AI di pengaturan, lalu tekan Start lagi.")
                 return@ask
@@ -2527,13 +2852,17 @@ class FloatService : Service() {
                 ansRenderMulti(numbered, src.lines, src.w, src.h, true)
             } else {
                 val rep = reps.last()
+                if (ANS_BAD_RE.containsMatchIn(rep.text)) {
+                    ansRecord(src, emptyList(), false)
+                    ansFinish("Soal tidak terbaca lengkap")
+                    toast("Answer: soal di layar tidak terbaca lengkap. Gulir agar soal dan pilihan utuh di layar, lalu coba lagi.")
+                    return@ask
+                }
                 ansMulti = null
                 ansReply = rep
                 ansRender(rep, src.lines, src.w, src.h, true)
             }
-            val qText = src.lines.joinToString(" ") { it.second }.replace(Regex("\\s+"), " ").take(160)
-            val aText = if (multi && numbered.isNotEmpty()) numbered.joinToString("\n") { it.no + ". " + it.text } else reps.last().text
-            Prefs.addHistory(c, "Answer", qText, aText)
+            ansRecord(src, if (multi && numbered.isNotEmpty()) numbered else listOf(reps.last()), multi && numbered.isNotEmpty())
             ansFinish(null)
         }
     }
@@ -2550,15 +2879,15 @@ class FloatService : Service() {
             'P' -> {
                 val pairs = Regex("([0-9A-Za-z]{1,2})\\s*[-–:=>]+\\s*([A-Za-z0-9]{1,2})").findAll(rep.text)
                     .joinToString(", ") { it.groupValues[1] + "-" + it.groupValues[2].uppercase() }
-                items.add(null to "Pasangan: " + pairs.ifBlank { rep.text.take(600) })
+                items.add(null to pairs.ifBlank { rep.text.take(600) })
             }
-            'I' -> items.add(null to "Jawaban: " + rep.text.take(600))
+            'I' -> items.add(null to rep.text.take(600))
             else -> {
                 val (letters, rest) = ansLetters(rep.text)
                 // balasan yang menyebut hampir semua pilihan dianggap tidak bisa dipercaya: cukup tulisan
                 val tooMany = letters.size >= 3 && letters.size >= opts.size
                 if (letters.isEmpty() || tooMany) {
-                    items.add(null to "Jawaban: " + rep.text.take(600))
+                    items.add(null to rep.text.take(600))
                 } else {
                     val single = letters.size == 1
                     if (initial) {
@@ -2572,15 +2901,16 @@ class FloatService : Service() {
                         }
                     }
                     val missing = ArrayList<Char>()
+                    val boxed = ArrayList<Char>()
                     for ((ch, stored) in ansChosen) {
                         val k = opts.indexOfFirst { it.letter == ch && ansSame(it.text, stored) }
                         if (k < 0) {
                             missing.add(ch)
                             continue
                         }
-                        val body = (if (single) rest.ifBlank { opts[k].text } else "").take(300)
-                        val label = if (single) "Jawaban: $ch" + (if (body.isNotBlank()) ". $body" else "") else "✓ $ch"
-                        items.add(ansOptBox(lines, opts, k, bw, bh) to label)
+                        // pilihan ganda: cukup kotak hijau di pilihan yang benar, tanpa tulisan
+                        items.add(ansOptBox(lines, opts, k, bw, bh) to "")
+                        boxed.add(ch)
                     }
                     if (items.isEmpty()) {
                         // pilihan tidak terlihat di layar ini: saat pertama kali jadi tulisan saja, saat digulir kotak dihapus
@@ -2588,9 +2918,10 @@ class FloatService : Service() {
                             hideAnsBox()
                             return
                         }
-                        items.add(null to "Jawaban: " + letters.joinToString(", "))
-                    } else if (!single) {
-                        items.add(null to "Jawaban: " + ansChosen.joinToString(", ") { it.first.toString() })
+                        items.add(null to letters.joinToString(", "))
+                    } else {
+                        // label jawaban di paling atas: huruf saja, tanpa keterangan
+                        items.add(null to boxed.joinToString(", "))
                     }
                 }
             }
@@ -2615,6 +2946,59 @@ class FloatService : Service() {
         }
         ui.removeCallbacks(ansRescanRun)
         ui.postDelayed(ansRescanRun, 140)
+        // pohon aksesibilitas sering telat memperbarui posisi saat layar masih meluncur: baca ulang setelah berhenti
+        ui.removeCallbacks(ansContentRun)
+        ui.postDelayed(ansContentRun, 350)
+    }
+
+    /** Isi layar berubah (soal berganti tanpa digulir): kotak soal lama dihapus atau dipindah ke posisi yang benar. */
+    private fun ansOnContent() {
+        if (ansBox == null || ansRunning || !ansFromText) return
+        ansDirty = true
+        if (ansContentPending || ansReading) return
+        // cepat: baca ulang 120 ms setelah perubahan pertama, paling sering sekali tiap 0,5 detik
+        val wait = (500L - (android.os.SystemClock.elapsedRealtime() - ansLastRead)).coerceIn(120L, 500L)
+        ansContentPending = true
+        ui.postDelayed(ansContentRun, wait)
+    }
+
+    private var ansDirty = false
+    private var ansContentPending = false
+
+    private var ansLastRead = 0L
+    private var ansReading = false
+
+    private val ansContentRun = Runnable {
+        ansContentPending = false
+        ansDirty = false
+        val rep = ansReply
+        val multiReps = ansMulti
+        if ((rep == null && multiReps == null) || ansRunning || ansBox == null || !ansFromText || ansReading) return@Runnable
+        if (multiReps == null && rep?.kind != 'J') return@Runnable
+        ansReading = true
+        ansLastRead = android.os.SystemClock.elapsedRealtime()
+        // baca pohon aksesibilitas di thread latar supaya thread utama (dan layanan aksesibilitas) tidak tersendat
+        Thread {
+            val nl = try {
+                ClickService.readLines()
+            } catch (e: Exception) {
+                emptyList()
+            }
+            ui.post {
+                ansReading = false
+                // ada perubahan lagi selama membaca: baca ulang segera
+                if (ansDirty) ansOnContent()
+                if (nl.isEmpty() || ansRunning || ansBox == null) return@post
+                val (rw, rh) = realSize()
+                ansScanSeq++
+                try {
+                    if (multiReps != null) ansRenderMulti(multiReps, nl, rw, rh, false)
+                    else if (rep != null) ansRender(rep, nl, rw, rh, false)
+                } catch (e: Exception) {
+                    Diag.add(c, "Answer baca ulang gagal: ${e.javaClass.simpleName}")
+                }
+            }
+        }.start()
     }
 
     private val ansRescanRun = Runnable {
@@ -2643,8 +3027,14 @@ class FloatService : Service() {
     private fun ansOptBox(lines: List<Pair<Rect, String>>, opts: List<AnsOpt>, k: Int, sw: Int, sh: Int, limitTop: Float = Float.MAX_VALUE): Rect {
         val o = lines[opts[k].idx].first
         val lh = maxOf(o.height(), dp(14))
-        val lo = o.top - lh * 0.6f
-        val hi = if (k + 1 < opts.size) lines[opts[k + 1].idx].first.top - lh * 0.6f else limitTop
+        // batas atas dekat: tulisan petunjuk di atas pilihan pertama ("Pilih semua jawaban yang benar") tidak ikut terkotak
+        val lo = o.top - lh * 0.3f
+        val tops = opts.map { lines[it.idx].first.top }
+        val gaps = tops.zipWithNext { a, b -> b - a }.filter { it > 0 }.sorted()
+        val medGap = if (gaps.isNotEmpty()) gaps[gaps.size / 2] else 0
+        // pilihan terakhir dibatasi setinggi jarak antar pilihan, supaya tombol Sebelumnya/Berikutnya di bawahnya tidak ikut terkotak
+        val hi = if (k + 1 < opts.size) lines[opts[k + 1].idx].first.top - lh * 0.6f
+        else minOf(limitTop, if (medGap > 0) o.top + medGap - lh * 0.6f else Float.MAX_VALUE)
         val optIdx = opts.map { it.idx }.toSet()
         val u = Rect(o)
         for ((i, l) in lines.withIndex()) {
@@ -2656,7 +3046,7 @@ class FloatService : Service() {
             if (r.top > u.bottom + lh) continue // sudah terputus dari pilihan ini
             u.union(r)
         }
-        val pad = dp(6)
+        val pad = dp(3)
         return Rect(
             (u.left - pad).coerceAtLeast(0), (u.top - pad).coerceAtLeast(0),
             (u.right + pad).coerceAtMost(sw), (u.bottom + pad).coerceAtMost(sh)
@@ -2671,6 +3061,8 @@ class FloatService : Service() {
             }
         }
         ansBox = null
+        ansSig = ""
+        ui.removeCallbacks(ansExpireRun)
     }
 
     /**
@@ -2678,7 +3070,14 @@ class FloatService : Service() {
      * ditulis sebagai label di dekat bagian atas layar (jawaban isian, pasangan, atau huruf yang tidak ketemu di layar).
      */
     private fun showAnsBoxes(items: List<Pair<Rect?, String>>) {
+        // isi sama dan kotak masih di tempatnya (mis. hanya jam hitung mundur berubah): jangan bangun ulang, supaya tidak berkedip
+        val sig = items.joinToString("|") { "${it.first}/${it.second}" }
+        if (sig == ansSig && ansBox != null && ansMovers.all { it.translationY == 0f && it.visibility == View.VISIBLE }) {
+            ansBox?.visibility = View.VISIBLE
+            return
+        }
         hideAnsBox()
+        ansSig = sig
         ansMovers.clear()
         val dm = resources.displayMetrics
         val (rw, rh) = realSize()
@@ -2706,25 +3105,27 @@ class FloatService : Service() {
             if (rect != null) {
                 val frame = View(c).apply {
                     background = GradientDrawable().apply {
-                        setColor(0x2222C55E)
+                        setColor(0x1822C55E)
                         setStroke(dp(3), green)
                         cornerRadius = dp(8).toFloat()
                     }
-                    // tinggi 0 = hanya label (jawaban teks), tanpa kotak
-                    if (rect.height() <= 0) visibility = View.GONE
+                    // tinggi 0 = hanya label (jawaban teks), tanpa kotak; sudah lewat 3 detik = kotak tidak ditampilkan lagi
+                    if (rect.height() <= 0 || ansExpired) visibility = View.GONE
                 }
                 root.addView(frame, FrameLayout.LayoutParams(rect.width(), maxOf(rect.height(), 1)).apply {
                     leftMargin = rect.left
                     topMargin = rect.top
                 })
                 // label tepat di atas kotak, tumbuh ke atas bila teksnya panjang
-                val lv = labelView(text, (rw - rect.left - dp(8)).coerceAtLeast(dp(140)))
-                root.addView(lv, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.START).apply {
-                    leftMargin = rect.left
-                    bottomMargin = (rh - rect.top).coerceAtLeast(0)
-                })
                 ansMovers.add(frame)
-                ansMovers.add(lv)
+                if (text.isNotBlank()) {
+                    val lv = labelView(text, (rw - rect.left - dp(8)).coerceAtLeast(dp(140)))
+                    root.addView(lv, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.START).apply {
+                        leftMargin = rect.left
+                        bottomMargin = (rh - rect.top).coerceAtLeast(0)
+                    })
+                    ansMovers.add(lv)
+                }
             } else {
                 column.addView(labelView(text, rw - dp(24)), LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(6) })
             }
@@ -2747,6 +3148,13 @@ class FloatService : Service() {
         try {
             wm.addView(root, lp)
             ansBox = root
+            if (!ansExpired && items.any { it.first != null && it.first!!.height() > 0 }) {
+                // 3 detik dihitung sejak kotak pertama kali muncul, bukan sejak dibangun ulang
+                val nowT = android.os.SystemClock.elapsedRealtime()
+                if (ansShownAt == 0L) ansShownAt = nowT
+                ui.removeCallbacks(ansExpireRun)
+                ui.postDelayed(ansExpireRun, (3000L - (nowT - ansShownAt)).coerceAtLeast(0L))
+            }
         } catch (e: Exception) {
             toast("Gagal menampilkan kotak jawaban: ${e.message}")
         }
@@ -2980,7 +3388,7 @@ class FloatService : Service() {
     private var browserStart: String? = null
 
     private fun askWeb(bmp: Bitmap?, prompt: String, hist: Pair<String, String>? = null) {
-        hist?.let { Prefs.addHistory(c, it.first, it.second.ifBlank { "(gambar)" }.take(300), "(jawaban AI ada di Browser)") }
+        hist?.let { Prefs.addHistory(c, it.first, if (it.second.isBlank()) "(gambar)" else Prefs.cleanQuestion(it.second), "") }
         pendingUpload = null
         pendingB64 = null
         attachDone = false
@@ -3142,7 +3550,35 @@ class FloatService : Service() {
     private var curAiTarget = 0
     private var aiImgCount = 0 // gambar yang sudah dikirim di percakapan Duck.ai saat ini
 
-    private fun askWebGo(hasImg: Boolean, prompt: String, forceTarget: Int? = null, canFallback: Boolean = true) {
+    private var webDead = false
+    private var lastAiUse = 0L
+
+    /** Buang WebView AI yang mati/basi (putih): dibuat ulang bersih saat dibutuhkan berikutnya. */
+    private fun rebuildWeb(why: String) {
+        Diag.add(c, "Browser AI dibuat ulang: $why")
+        val old = toolViews.remove(M_BROWSER)
+        try {
+            (old?.parent as? android.view.ViewGroup)?.removeView(old)
+        } catch (e: Exception) {
+        }
+        try {
+            web?.stopLoading()
+            web?.destroy()
+        } catch (e: Exception) {
+        }
+        web = null
+        webDead = false
+        aiUsed = false
+        aiImgCount = 0
+        pendingFillLoad = false
+    }
+
+    private fun askWebGo(hasImg: Boolean, prompt: String, forceTarget: Int? = null, canFallback: Boolean = true, retried: Boolean = false) {
+        val nowT = android.os.SystemClock.elapsedRealtime()
+        if (web != null && (webDead || (aiUsed && nowT - lastAiUse > 15 * 60_000L))) {
+            rebuildWeb(if (webDead) "proses browser mati" else "lama tidak dipakai")
+        }
+        lastAiUse = nowT
         val chosen = Prefs.aiTarget(c)
         val target = forceTarget ?: effectiveAi(chosen)
         val gen = ++aiWatchGen
@@ -3199,6 +3635,16 @@ class FloatService : Service() {
             }
         }
         if (canFallback) watchAiLimit(target, hasImg, prompt, gen)
+        // halaman AI tidak pernah siap (putih/macet): buat ulang browser dan kirim ulang sekali
+        if (!retried) {
+            ui.postDelayed({
+                if (gen == aiWatchGen && (pendingFillLoad || pendingPrompt != null || (hasImg && pendingB64 != null && !attachDone))) {
+                    rebuildWeb("halaman AI tidak siap")
+                    toast("Halaman AI macet, memuat ulang…")
+                    askWebGo(hasImg, prompt, forceTarget, canFallback, true)
+                }
+            }, 20000L)
+        }
     }
 
     private fun refreshAttach() {
@@ -3380,7 +3826,7 @@ class FloatService : Service() {
     private fun withRegion(full: Boolean, out: TextView, next: (Bitmap) -> Unit) {
         val g = grab
         if (g == null || !g.active) {
-            out.text = "Menunggu izin tangkap layar…"
+            out.text = "Mirror mati. Nyalakan di pengaturan titik tiga bubble."
             needProjection()
             return
         }
@@ -3489,6 +3935,7 @@ class FloatService : Service() {
     private fun openTool(id: Int) {
         val root = ensurePanel()
         val content = panelContent ?: return
+        if (id == M_BROWSER && webDead) rebuildWeb("proses browser mati")
         if (toolViews[id] == null) {
             val v = buildTool(id)
             toolViews[id] = v
@@ -3497,6 +3944,7 @@ class FloatService : Service() {
         toolViews.forEach { (k, v) -> v.visibility = if (k == id) View.VISIBLE else View.GONE }
         curTool = id
         if (id == M_CAM) cam.start() else if (camInit) cam.stop()
+        if (camInit) ui.postDelayed({ rec.push() }, 600)
         // ukuran jendela mengikuti alat: Browser memanjang (16:9), alat lain ukuran biasa
         panelLp?.let { l ->
             val h = panelH()
@@ -3547,7 +3995,10 @@ class FloatService : Service() {
     private fun hidePanel() {
         hideAppPicker()
         if (osk.isShown) osk.hide()
-        if (camInit) cam.stop()
+        if (camInit) {
+            cam.stop()
+            ui.postDelayed({ rec.push() }, 600)
+        }
         val p = panel ?: return
         if (!panelAttached) return
         try {
@@ -3706,10 +4157,11 @@ class FloatService : Service() {
         }
         val close = ImageView(c).apply {
             setImageResource(R.drawable.ic_close)
-            setColorFilter(P.muted)
-            val pd = dp(6)
+            setColorFilter(P.on)
+            val pd = dp(10)
             setPadding(pd, pd, pd, pd)
-            contentDescription = "Sembunyikan jendela"
+            background = Ui.ripple(Ui.round(Ui.mix(P.surface, P.on, 0.14f), dp(20)), P.night)
+            contentDescription = "Tutup jendela"
             setOnClickListener { hidePanel() }
         }
         val paste = ImageView(c).apply {
@@ -3751,7 +4203,7 @@ class FloatService : Service() {
             addView(title, LinearLayout.LayoutParams(0, WRAP, 1f))
             addView(attach, LinearLayout.LayoutParams(dp(28), dp(28)))
             addView(paste, LinearLayout.LayoutParams(dp(28), dp(28)))
-            addView(close, LinearLayout.LayoutParams(dp(28), dp(28)))
+            addView(close, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(6) })
         }
         val content = FrameLayout(c)
         val grip = TextView(c).apply {
@@ -4026,7 +4478,8 @@ class FloatService : Service() {
                 override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
                     // HP berRAM kecil menutup proses halaman: jangan biarkan flooww ikut mati, dan jangan diam saja
                     Diag.add(c, "Proses browser ditutup sistem (kehabisan memori=${detail?.didCrash() == false})")
-                    toast("Browser kehabisan memori. Tutup jendela lalu buka lagi, atau pakai mode Kirim teks.")
+                    webDead = true
+                    toast("Browser AI mati, akan dimuat ulang saat dipakai lagi.")
                     return true
                 }
 
@@ -4119,7 +4572,8 @@ class FloatService : Service() {
         for (h in hist) {
             sb.append(fmt.format(java.util.Date(h.t))).append("  [").append(h.s).append("]\n")
             if (h.q.isNotBlank()) sb.append("Soal: ").append(h.q).append('\n')
-            sb.append("Jawaban: ").append(h.a).append("\n\n")
+            if (h.a.isNotBlank()) sb.append("Jawaban: ").append(h.a).append('\n')
+            sb.append('\n')
         }
         val name = "riwayat-flooww-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".txt"
         try {
@@ -4183,11 +4637,11 @@ class FloatService : Service() {
                 card.addView(TextView(c).apply {
                     text = h.q
                     textSize = 12f
-                    maxLines = 3
+                    maxLines = 6
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     setTextColor(P.muted)
                 })
-                card.addView(TextView(c).apply {
+                if (h.a.isNotBlank()) card.addView(TextView(c).apply {
                     text = h.a
                     textSize = 14f
                     typeface = Typeface.DEFAULT_BOLD
@@ -4195,8 +4649,8 @@ class FloatService : Service() {
                     selectable(this)
                 })
                 card.addView(row(
-                    btn("Salin") { copyText(if (h.s == "Answer") h.a else h.q) },
-                    btn("Ke catatan") { addNote(if (h.s == "Answer") h.q + "\n=> " + h.a else h.q) },
+                    btn("Salin") { copyText(if (h.s == "Answer" && h.a.isNotBlank()) h.a else h.q) },
+                    btn("Ke catatan") { addNote(if (h.a.isNotBlank()) h.q + "\n=> " + h.a else h.q) },
                     btn("Hapus") {
                         Prefs.setHistory(c, Prefs.history(c).filter { it.t != h.t })
                         noteRefresh?.invoke()
@@ -4476,6 +4930,14 @@ class FloatService : Service() {
 
     /** Minta izin akses foto lewat layar transparan kecil. Hanya dipanggil saat Galeri mengambang dibuka. */
     private fun askMediaPerm() {
+        permGate(
+            "Izin foto belum aktif",
+            "Galeri mengambang butuh akses foto.",
+            "Peringatan: bila izin diberikan sekarang, aplikasi di bawahnya dapat mendeteksi bahwa foto di HP sedang diakses."
+        ) { askMediaPermNow() }
+    }
+
+    private fun askMediaPermNow() {
         try {
             startActivity(
                 Intent(c, MediaPermActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -4617,6 +5079,26 @@ class FloatService : Service() {
         col.addView(head("Tujuan Tanya AI dan OCR"))
         col.addView(chips(Prefs.AI_NAMES, 2, { setOf(Prefs.aiTarget(c)) }) { Prefs.setAiTarget(c, it) })
         col.addView(note("Bawaan: Duck.ai (lebih cepat, tanpa login, punya batas harian). GetAskAI: tanpa login, baru dicoba, bisa ada iklan. Bila pilihan Anda menolak (batas habis), soal otomatis dikirim ke Duck.ai (atau Google AI Mode bila yang menolak Duck.ai). Pilihan ini hanya untuk Tanya AI dan OCR; Answer selalu memakai Duck.ai."))
+
+        col.addView(head("Izin mirror (tangkap layar)"))
+        val mirNote = note("")
+        fun showMir() {
+            mirNote.text = if (grab?.active == true) "Izin mirror: SUDAH diberikan. Screenshot, OCR, Tanya AI, dan Answer bisa dipakai."
+            else "Izin mirror: BELUM diberikan. Screenshot, OCR, Tanya AI, dan Answer butuh izin ini. Dialog izin muncul sendiri saat Anda menekan tile-nya."
+        }
+        showMir()
+        col.addView(mirNote)
+
+        col.addView(head("Peringatan rekam"))
+        col.addView(chips(listOf("Nyala", "Mati"), 2, { setOf(if (Prefs.recAlert(c)) 0 else 1) }) {
+            Prefs.setRecAlert(c, it == 0)
+            startRec()
+        })
+        col.addView(note("Bubble berubah merah, berkedip pelan, dan bergetar sekali bila kamera atau mikrofon mulai dipakai aplikasi lain. Bisa dihidupkan/dimatikan lewat gestur bubble (pilih \"Deteksi rekam\" di pengaturan aplikasi). Tidak tahu aplikasi mana, dan rekam layar tidak bisa dideteksi. Panggilan suara juga dihitung."))
+
+        col.addView(head("Notifikasi versi baru"))
+        col.addView(chips(listOf("Nyala", "Mati"), 2, { setOf(if (Prefs.updateNotify(c)) 0 else 1) }) { Prefs.setUpdateNotify(c, it == 0) })
+        col.addView(note("Muncul notifikasi bila ada versi baru flooww (dicek tiap beberapa jam selama bubble menyala). Ketuk notifikasi untuk memperbarui. Diingatkan lagi paling cepat tiap 24 jam sampai diperbarui."))
 
         col.addView(head("Hemat kuota foto"))
         col.addView(chips(listOf("Teks + foto", "Teks saja (hemat)"), 2, { setOf(if (Prefs.dataSaver(c)) 1 else 0) }) { Prefs.setDataSaver(c, it == 1) })

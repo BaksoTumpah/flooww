@@ -82,6 +82,9 @@ class Cam(
     private lateinit var modeVideo: TextView
     private lateinit var flipBtn: TextView
 
+    /** Kamera atau perekaman flooww sedang berjalan (agar pendeteksi rekam tidak menganggapnya app lain). */
+    fun busy(): Boolean = device != null || opening || recording
+
     private fun dp(v: Int) = (v * c.resources.displayMetrics.density).toInt()
     private fun hasCam() = c.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     private fun hasMic() = c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED

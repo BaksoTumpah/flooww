@@ -26,6 +26,15 @@ class ClickService : AccessibilityService() {
         @Volatile
         var onScroll: ((Int, Boolean) -> Unit)? = null
 
+        /** Isi layar aplikasi lain berubah (halaman berganti, soal berikutnya). Dipakai Answer untuk menghapus kotak soal lama. */
+        var onContent: (() -> Unit)? = null
+
+        @Volatile
+        private var lastContentEvt = 0L
+
+        /** Nama paket aplikasi di jendela aktif (null bila layanan belum aktif). */
+        fun activePkg(): String? = try { instance?.rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null }
+
         /** Terjemahan langsung layar (Inggris ke Indonesia). Lihat LiveTranslator. */
         fun liveActive(): Boolean = instance?.live?.active == true
 
@@ -237,6 +246,19 @@ class ClickService : AccessibilityService() {
                 val dx = if (android.os.Build.VERSION.SDK_INT >= 28) event.scrollDeltaX else 0
                 onScroll?.invoke(dy, dx == 0 && dy != 0)
             } catch (e: Exception) {
+            }
+        }
+        // batasi: halaman web mengirim ratusan peristiwa per detik, jangan membanjiri thread utama
+        if (event != null && onContent != null &&
+            (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED || event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+        ) {
+            val nowC = android.os.SystemClock.uptimeMillis()
+            if (nowC - lastContentEvt >= 120L && event.packageName?.toString() != packageName) {
+                lastContentEvt = nowC
+                try {
+                    onContent?.invoke()
+                } catch (e: Exception) {
+                }
             }
         }
         if (event != null) {
