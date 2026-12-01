@@ -253,7 +253,7 @@ class ClickService : AccessibilityService() {
             (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED || event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
         ) {
             val nowC = android.os.SystemClock.uptimeMillis()
-            if (nowC - lastContentEvt >= 700L && event.packageName?.toString() != packageName) {
+            if (nowC - lastContentEvt >= 120L && event.packageName?.toString() != packageName) {
                 lastContentEvt = nowC
                 try {
                     onContent?.invoke()

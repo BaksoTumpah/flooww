@@ -2948,22 +2948,29 @@ class FloatService : Service() {
         ui.postDelayed(ansRescanRun, 140)
         // pohon aksesibilitas sering telat memperbarui posisi saat layar masih meluncur: baca ulang setelah berhenti
         ui.removeCallbacks(ansContentRun)
-        ui.postDelayed(ansContentRun, 550)
+        ui.postDelayed(ansContentRun, 350)
     }
 
     /** Isi layar berubah (soal berganti tanpa digulir): kotak soal lama dihapus atau dipindah ke posisi yang benar. */
     private fun ansOnContent() {
         if (ansBox == null || ansRunning || !ansFromText) return
-        ui.removeCallbacks(ansContentRun)
-        // paling cepat sekali tiap 1,5 detik
-        val wait = (1500L - (android.os.SystemClock.elapsedRealtime() - ansLastRead)).coerceIn(450L, 1500L)
+        ansDirty = true
+        if (ansContentPending || ansReading) return
+        // cepat: baca ulang 120 ms setelah perubahan pertama, paling sering sekali tiap 0,5 detik
+        val wait = (500L - (android.os.SystemClock.elapsedRealtime() - ansLastRead)).coerceIn(120L, 500L)
+        ansContentPending = true
         ui.postDelayed(ansContentRun, wait)
     }
+
+    private var ansDirty = false
+    private var ansContentPending = false
 
     private var ansLastRead = 0L
     private var ansReading = false
 
     private val ansContentRun = Runnable {
+        ansContentPending = false
+        ansDirty = false
         val rep = ansReply
         val multiReps = ansMulti
         if ((rep == null && multiReps == null) || ansRunning || ansBox == null || !ansFromText || ansReading) return@Runnable
@@ -2979,6 +2986,8 @@ class FloatService : Service() {
             }
             ui.post {
                 ansReading = false
+                // ada perubahan lagi selama membaca: baca ulang segera
+                if (ansDirty) ansOnContent()
                 if (nl.isEmpty() || ansRunning || ansBox == null) return@post
                 val (rw, rh) = realSize()
                 ansScanSeq++
