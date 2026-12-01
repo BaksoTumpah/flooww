@@ -74,5 +74,9 @@
   {
     "v": 34,
     "n": "Peningkatan keamanan anti deteksi dan update fitur baru - Aktivasi PIN dan lisensi, notifikasi update versi baru, dialog izin flooww - Answer: kotak jawaban hijau lebih akurat dan hilang saat soal berganti - Perbaikan browser AI putih, tile Rekam soal dihapus"
+  },
+  {
+    "v": 35,
+    "n": "Versi app 35"
   }
 ]
