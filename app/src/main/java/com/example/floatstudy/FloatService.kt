@@ -85,18 +85,17 @@ class FloatService : Service() {
         private const val M_OFF = 12
         private const val M_CAM = 13
         private const val M_ANS = 14
-        private const val M_REC = 15
-        private const val M_SET = 16 // panel pengaturan (bukan tile menu)
+        private const val M_SET = 15 // panel pengaturan (bukan tile menu)
 
         private val NAMES = listOf(
             "Tanya AI", "Salin", "Terjemah", "Screenshot", "Browser",
-            "Kalkulator", "Auto Clicker", "Apps", "Catatan", "Galeri", "Live", "OCR", "Matikan", "Kamera", "Answer", "Rekam soal", "Pengaturan"
+            "Kalkulator", "Auto Clicker", "Apps", "Catatan", "Galeri", "Live", "OCR", "Matikan", "Kamera", "Answer", "Pengaturan"
         )
         private val ICONS = intArrayOf(
             R.drawable.ic_ask, R.drawable.ic_copy, R.drawable.ic_translate, R.drawable.ic_shot,
             R.drawable.ic_browser, R.drawable.ic_calc, R.drawable.ic_touch,
             R.drawable.ic_apps, R.drawable.ic_note, R.drawable.ic_image, R.drawable.ic_live, R.drawable.ic_read, R.drawable.ic_power,
-            R.drawable.ic_camera, R.drawable.ic_answer, R.drawable.ic_recq, R.drawable.ic_settings
+            R.drawable.ic_camera, R.drawable.ic_answer, R.drawable.ic_settings
         )
 
         // alat yang mengambil soal dari layar: lingkaran pilih area muncul dulu, jendela sesudahnya
@@ -758,7 +757,6 @@ class FloatService : Service() {
         onCamPerm = null
         if (camInit) cam.stop()
         stopRec()
-        if (rsOn) stopRekamSoal(true)
         ui.removeCallbacks(updCheck)
         closeAnswer()
         Diag.add(this, "bubble dimatikan, aksesibilitas masih aktif: ${ClickService.instance != null}")
@@ -1710,7 +1708,7 @@ class FloatService : Service() {
             }
             chunk.forEach { i ->
                 // tombol Live disorot (warna aksen penuh) selama terjemahan langsung menyala, normal bila mati
-                val liveOn = (i == M_LIVE && ClickService.liveActive()) || (i == M_REC && rsOn)
+                val liveOn = (i == M_LIVE && ClickService.liveActive())
                 val icon = ImageView(c).apply {
                     setImageResource(ICONS[i])
                     setColorFilter(if (liveOn) Ui.onAccent(accent) else accent)
@@ -1721,7 +1719,7 @@ class FloatService : Service() {
                     )
                 }
                 val name = TextView(c).apply {
-                    text = if (liveOn) (if (i == M_REC) "Rekam " + rsItems.size else "Live aktif") else NAMES[i]
+                    text = if (liveOn) "Live aktif" else NAMES[i]
                     gravity = Gravity.CENTER
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
@@ -1990,17 +1988,18 @@ class FloatService : Service() {
     private val updCheck = Runnable { checkUpdateNotify() }
 
     /** Cek versi baru tak lama setelah bubble menyala, lalu tiap 6 jam selama bubble hidup. */
-    private fun scheduleUpdateCheck(delayMs: Long = 90_000L) {
+    private fun scheduleUpdateCheck(delayMs: Long = 20_000L) {
         ui.removeCallbacks(updCheck)
         ui.postDelayed(updCheck, delayMs)
     }
 
     private fun checkUpdateNotify() {
-        scheduleUpdateCheck(6 * 3600_000L)
+        scheduleUpdateCheck(2 * 3600_000L)
         if (!Prefs.updateNotify(c)) return
         Thread {
             try {
                 val info = Updater.fetch(c)
+                Diag.add(c, "Cek update: server ${info.version}, terpasang ${BuildConfig.VERSION_CODE}")
                 if (info.version <= BuildConfig.VERSION_CODE) return@Thread
                 // lisensi tidak mencakup versi baru: pembaruan butuh lisensi baru, jadi tidak ditawarkan lewat notifikasi
                 val li = License.info(c)
@@ -2011,8 +2010,14 @@ class FloatService : Service() {
                 val now = System.currentTimeMillis()
                 // sekali untuk tiap versi baru; bila belum diperbarui, diingatkan lagi paling cepat tiap 24 jam
                 if (lastV == info.version && now - lastT < 24 * 3600_000L) return@Thread
-                sp.edit().putInt("updNotifV", info.version).putLong("updNotifT", now).apply()
                 val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                // izin notifikasi mati: notifikasi tidak akan terlihat, jadi beri tahu lewat toast dan ulangi nanti
+                if (!nm.areNotificationsEnabled()) {
+                    Diag.add(c, "Notifikasi update diblokir (izin notifikasi mati)")
+                    ui.post { toast("Update flooww tersedia: versi ${info.version}. Buka aplikasi flooww untuk memperbarui. (Izin notifikasi mati)") }
+                    return@Thread
+                }
+                sp.edit().putInt("updNotifV", info.version).putLong("updNotifT", now).apply()
                 nm.createNotificationChannel(NotificationChannel("update_new", "Versi baru flooww", NotificationManager.IMPORTANCE_DEFAULT))
                 val open = Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 val pi = android.app.PendingIntent.getActivity(
@@ -2027,462 +2032,11 @@ class FloatService : Service() {
                     .setAutoCancel(true)
                     .build()
                 nm.notify(9, n)
+                Diag.add(c, "Notifikasi update dikirim: versi ${info.version}")
             } catch (e: Exception) {
+                Diag.add(c, "Notifikasi update gagal: ${e.javaClass.simpleName} ${e.message ?: ""}")
             }
         }.start()
-    }
-
-    // ---------- Rekam soal: baca layar terus, catat soal dan pilihan saja, simpan ke .txt saat dimatikan ----------
-
-    /** Satu soal: nomor di layar (bila ada), baris-barisnya (dijaga urut), penanda gambar, dan berkas tangkapan layar gambarnya. */
-    private class RsItem(val id: Int, var no: Int?, val lines: MutableList<String>, var img: Boolean = false, var imgFile: String? = null) {
-        val text: String get() = lines.joinToString("\n")
-    }
-    private var rsSeq = 0
-
-    private var rsOn = false
-    private val rsItems = ArrayList<RsItem>()
-    private var rsFp = ""
-    private var rsSame = 0
-    private var rsPending: List<Triple<Int?, List<String>, Boolean>> = emptyList()
-    private var rsLastOcr = 0L
-    private var rsGen = 0
-    private var rsStart = 0L
-
-    private fun rsDraftFile() = File(filesDir, "rekam-soal-draft.txt")
-
-    private fun toggleRekamSoal() {
-        if (rsOn) {
-            stopRekamSoal(true)
-            return
-        }
-        if (ClickService.instance == null) {
-            toast("Aktifkan layanan aksesibilitas flooww dulu di Pengaturan")
-            return
-        }
-        rsItems.clear()
-        rsFp = ""
-        rsSame = 0
-        rsPending = emptyList()
-        rsLastOcr = 0L
-        rsStart = System.currentTimeMillis()
-        rsOn = true
-        rsGen++
-        toast("Rekam soal nyala. Buka menu lalu ketuk Rekam soal lagi untuk berhenti dan simpan.")
-        rsTick(rsGen)
-    }
-
-    /** save = simpan hasilnya ke Download/flooww/rekam-soal-<waktu>.txt */
-    private fun stopRekamSoal(save: Boolean) {
-        rsOn = false
-        rsGen++
-        if (!save) return
-        if (rsItems.isEmpty()) {
-            toast("Rekam soal mati. Tidak ada soal yang terbaca.")
-            return
-        }
-        val text = rsBuildText()
-        val name = "rekam-soal-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".txt"
-        val where = saveDownloadTxt(name, text)
-        if (where != null) {
-            try { rsDraftFile().delete() } catch (e: Exception) {}
-            toast("Rekam soal disimpan (${rsItems.size} soal): $where")
-        } else toast("Gagal menyimpan. Draf ada di data aplikasi.")
-    }
-
-    /** Simpan teks ke Download/flooww (Android 10+) atau folder aplikasi. Mengembalikan lokasi, atau null bila gagal. */
-    private fun saveDownloadTxt(name: String, text: String): String? = try {
-        if (Build.VERSION.SDK_INT >= 29) {
-            val cv = android.content.ContentValues().apply {
-                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/flooww")
-            }
-            val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
-                ?: throw IllegalStateException("insert gagal")
-            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-            "Download/flooww/$name"
-        } else {
-            val dir = getExternalFilesDir(null) ?: throw IllegalStateException("folder tidak ada")
-            File(dir, name).writeText(text)
-            File(dir, name).absolutePath
-        }
-    } catch (e: Exception) {
-        null
-    }
-
-    /**
-     * Susun hasil: soal yang nomornya terbaca di layar memakai nomor itu; sisanya diberi nomor urut sendiri
-     * (nomor terkecil yang belum dipakai, mengikuti urutan muncul). Diurutkan menurut nomor.
-     */
-    private fun rsBuildText(): String {
-        val used = HashSet<Int>()
-        rsItems.forEach { it.no?.let { n -> used.add(n) } }
-        var next = 1
-        val numbered = rsItems.map { x ->
-            val n = x.no ?: run {
-                while (next in used) next++
-                used.add(next)
-                next
-            }
-            n to x
-        }.sortedBy { it.first }
-        // soal tanpa pilihan A-E dianggap belum lengkap bila soal lain punya pilihan
-        val anyOpts = rsItems.any { rsHasOptions(it) }
-        val fmt = java.text.SimpleDateFormat("d MMM yyyy HH:mm", java.util.Locale("id"))
-        val sb = StringBuilder("Rekam soal flooww\n")
-        sb.append(fmt.format(java.util.Date(rsStart))).append("  ·  ").append(numbered.size).append(" soal\n\n")
-        for ((n, x) in numbered) {
-            sb.append(n).append(". ").append(x.text.trim()).append('\n')
-            if (x.img) sb.append("   [ada gambar").append(x.imgFile?.takeIf { it.isNotEmpty() }?.let { ": $it" } ?: "").append("]\n")
-            if (anyOpts && !rsHasOptions(x)) sb.append("   [belum lengkap]\n")
-            sb.append('\n')
-        }
-        return sb.toString()
-    }
-
-    private fun rsHasOptions(x: RsItem) = ansFindOptions(x.lines.map { Rect() to it }).size >= 2
-
-    private fun rsNorm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
-
-    private fun rsWords(s: String): Set<String> =
-        s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 1 }.toSet()
-
-    private fun rsSimilar(a: String, b: String): Double {
-        val na = rsNorm(a)
-        val nb = rsNorm(b)
-        if (na == nb) return 1.0
-        // yang pendek termuat utuh di yang panjang: soal sama, hanya terbaca sebagian
-        val (sh, lo) = if (na.length <= nb.length) na to nb else nb to na
-        if (sh.length >= 40 && lo.contains(sh)) return 1.0
-        val wa = rsWords(a)
-        val wb = rsWords(b)
-        if (wa.isEmpty() || wb.isEmpty()) return 0.0
-        val inter = wa.intersect(wb).size.toDouble()
-        return inter / (wa.size + wb.size - inter)
-    }
-
-    private fun rsSharedLong(a: List<String>, b: List<String>): Int {
-        val sa = a.map { rsNorm(it) }.filter { it.length >= 25 }.toSet()
-        return b.map { rsNorm(it) }.filter { it.length >= 25 }.toSet().count { it in sa }
-    }
-
-    /**
-     * Tambah satu soal. Potongan dari soal yang sama (nomor sama, kemiripan tinggi, atau berbagi dua baris panjang yang persis sama)
-     * digabung: baris baru disisipkan pada tempatnya, sehingga soal panjang yang digulir menjadi satu soal utuh.
-     * Mengembalikan soal yang bersangkutan dan apakah isinya berubah.
-     */
-    private fun rsAdd(no: Int?, lines: List<String>, img: Boolean): Pair<RsItem, Boolean> {
-        val text = lines.joinToString("\n")
-        val dup = rsItems.firstOrNull {
-            rsSimilar(it.text, text) >= 0.8 || rsSharedLong(it.lines, lines) >= 2 ||
-                (no != null && it.no == no && rsSimilar(it.text, text) >= 0.3)
-        }
-        if (dup == null) {
-            val ni = RsItem(++rsSeq, no, lines.toMutableList(), img)
-            rsItems.add(ni)
-            return ni to true
-        }
-        var changed = false
-        // gabung berurutan: tiap baris baru disisipkan setelah baris cocok sebelumnya
-        val have = dup.lines.map { rsNorm(it) }.toMutableList()
-        var p = -1
-        for (l in lines) {
-            val n = rsNorm(l)
-            val q = have.indexOf(n)
-            if (q >= 0) p = q
-            else {
-                p++
-                dup.lines.add(p, l)
-                have.add(p, n)
-                changed = true
-            }
-        }
-        if (dup.no == null && no != null) { dup.no = no; changed = true }
-        if (img && !dup.img) { dup.img = true; changed = true }
-        return dup to changed
-    }
-
-    /** Huruf pilihan atau nomor yang berdiri sendiri ("A", "B.", "1.") digabung dengan teks di sebelah kanannya pada baris yang sama. */
-    private fun rsJoinLetters(src: List<Pair<Rect, String>>): List<Pair<Rect, String>> {
-        val lone = Regex("^\\s*[\\(\\[]?([A-Ea-e]|\\d{1,3})\\s*[\\.\\)\\]:]?\\s*$")
-        val s = src.sortedWith(compareBy({ it.first.top / 6 }, { it.first.left }))
-        val out = ArrayList<Pair<Rect, String>>()
-        var i = 0
-        while (i < s.size) {
-            val cur = s[i]
-            if (lone.matches(cur.second) && i + 1 < s.size) {
-                val nx = s[i + 1]
-                val ov = minOf(cur.first.bottom, nx.first.bottom) - maxOf(cur.first.top, nx.first.top)
-                val gap = nx.first.left - cur.first.right
-                if (ov * 2 > minOf(cur.first.height(), nx.first.height()) && gap in -4..(cur.first.height() * 3) && !lone.matches(nx.second)) {
-                    val u = Rect(cur.first)
-                    u.union(nx.first)
-                    val lead = cur.second.trim().let { if (it.last().isLetterOrDigit()) "$it." else it }
-                    out.add(u to lead + " " + nx.second)
-                    i += 2
-                    continue
-                }
-            }
-            out.add(cur)
-            i++
-        }
-        return out.sortedWith(compareBy({ it.first.top }, { it.first.left }))
-    }
-
-    private class RsLine(val r: Rect, val t: String, val head: Boolean)
-
-    /** Pilihan jawaban: huruf A-E diikuti titik/kurung/titik dua, atau huruf kapital lalu spasi dan teks ("A Jakarta"). Hasil: huruf dan teksnya. */
-    private val RS_OPT_RE = Regex("^\\s*[\\(\\[]?([A-Ea-e])(?:\\s*[\\.\\)\\]:]\\s*|\\s+)(\\S.*)?$")
-
-    private fun rsOptOf(t: String): Pair<Char, String>? {
-        val m = RS_OPT_RE.find(t) ?: return null
-        val ch = m.groupValues[1][0]
-        val rest = m.groupValues[2]
-        val punct = Regex("^\\s*[\\(\\[]?[A-Ea-e]\\s*[\\.\\)\\]:]").containsMatchIn(t)
-        // tanpa tanda baca hanya huruf kapital yang dihitung ("A Jakarta"), supaya kata "a ..." biasa tidak salah dikira pilihan
-        if (!punct && !ch.isUpperCase()) return null
-        return ch.uppercaseChar() to rest
-    }
-
-    /** Baris pendek bukan pilihan/nomor/rumus (tombol, tab, menu): bukan bagian soal. */
-    private fun rsIsChrome(l: String): Boolean {
-        val s = l.trim()
-        if (s.split(Regex("\\s+")).size > 2) return false
-        if (rsOptOf(s) != null || ANS_QNO_RE.containsMatchIn(s)) return false
-        if (Regex("(?i)^(benar|salah|ya|tidak|true|false)$").matches(s)) return false
-        if (s.any { it.isDigit() || it in "=+-−×÷^√%°/<>≤≥∠π()" }) return false
-        return true
-    }
-
-    private fun rsMedianH(lines: List<RsLine>): Int {
-        val hs = lines.map { it.r.height() }.filter { it > 0 }.sorted()
-        return if (hs.isEmpty()) 40 else hs[hs.size / 2]
-    }
-
-    /** Baris sejalur dengan kolom soal (bukan menu samping atau daftar nomor): tumpang tindih mendatar minimal separuh lebarnya. */
-    private fun rsOnCol(l: RsLine, cl: Int, cr: Int): Boolean {
-        val ov = minOf(l.r.right, cr) - maxOf(l.r.left, cl)
-        return ov > 0 && ov * 2 >= minOf(l.r.width(), cr - cl)
-    }
-
-    /** Indeks pilihan A, B, C, ... (huruf naik berurutan, dari atas ke bawah). Kosong bila kurang dari dua. */
-    private fun rsFindOpts(lines: List<RsLine>): List<Int> {
-        val idx = ArrayList<Int>()
-        var last = '@'
-        for ((i, l) in lines.withIndex()) {
-            if (l.head) continue
-            val ch = rsOptOf(l.t)?.first ?: continue
-            if (idx.isEmpty()) {
-                if (ch > 'C') continue
-            } else if (ch <= last) continue
-            idx.add(i)
-            last = ch
-        }
-        return if (idx.size >= 2) idx else emptyList()
-    }
-
-    /**
-     * Inti satu soal dari baris-baris layar (header dan tombol ikut, bertanda head, sebagai pembatas).
-     * Dengan pilihan: dari kalimat soal di atas pilihan pertama (naik sampai bertemu header/tombol atau celah sangat besar,
-     * gambar di tengah soal tidak memotong) sampai pilihan terakhir beserta lanjutan barisnya. Hanya baris sekolom dengan pilihan.
-     * Tanpa pilihan: satu paragraf terbaik (bertanda tanya atau titik-titik, atau paling panjang) di kolom teks utama.
-     */
-    private fun rsCore(all: List<RsLine>): List<String>? {
-        if (all.isEmpty()) return null
-        val mh = rsMedianH(all)
-        val opts = rsFindOpts(all)
-        if (opts.size >= 2) {
-            var cl = Int.MAX_VALUE
-            var cr = 0
-            for (i in opts) { cl = minOf(cl, all[i].r.left); cr = maxOf(cr, all[i].r.right) }
-            val first = opts.first()
-            val lastO = opts.last()
-            // ke atas dari pilihan pertama
-            val up = ArrayList<RsLine>()
-            var ref = all[first].r.top
-            for (i in first - 1 downTo 0) {
-                val l = all[i]
-                if (!rsOnCol(l, cl, cr)) continue
-                if (l.head) break
-                if (ref - l.r.bottom > mh * 6) break
-                up.add(l)
-                ref = l.r.top
-            }
-            up.reverse()
-            val body = ArrayList<RsLine>(up)
-            for (i in first..lastO) if (!all[i].head && rsOnCol(all[i], cl, cr)) body.add(all[i])
-            // lanjutan baris pilihan terakhir (pilihan panjang yang terbungkus)
-            var extra = 0
-            var prev = all[lastO].r.bottom
-            for (i in lastO + 1 until all.size) {
-                val l = all[i]
-                if (!rsOnCol(l, cl, cr)) continue
-                if (l.head || extra >= 4 || l.r.top - prev > mh * 1.5 || rsOptOf(l.t) != null) break
-                body.add(l)
-                prev = l.r.bottom
-                extra++
-            }
-            val ls = body.map { it.t }
-            return if (ls.joinToString(" ").split(Regex("\\s+")).size >= 6) ls else null
-        }
-        // tanpa pilihan: kolom utama = kolom baris terpanjang
-        val nonHead = all.filter { !it.head }
-        val big = nonHead.maxByOrNull { it.t.length } ?: return null
-        val cl = big.r.left
-        val cr = big.r.right
-        val groups = ArrayList<MutableList<RsLine>>()
-        var cur: MutableList<RsLine>? = null
-        var prevB = 0
-        for (l in all) {
-            if (!rsOnCol(l, cl, cr)) continue
-            if (l.head || (cur != null && l.r.top - prevB > mh * 6)) { cur = null; if (l.head) continue }
-            if (cur == null) { cur = mutableListOf(); groups.add(cur) }
-            cur.add(l)
-            prevB = l.r.bottom
-        }
-        var best: List<RsLine>? = null
-        var bestScore = 0
-        for (g in groups) {
-            val t = g.joinToString(" ") { it.t }
-            val w = t.split(Regex("\\s+")).size
-            if (w < 8) continue
-            val cue = t.contains('?') || t.contains("...") || t.trim().endsWith(":")
-            val sc = w + if (cue) 25 else 0
-            if (sc > bestScore) { bestScore = sc; best = g }
-        }
-        return best?.map { it.t }
-    }
-
-    private val RS_IMG_RE = Regex(
-        "(?i)(perhatikan|lihat|amati|pada|dari|sesuai)\\s+(gambar|diagram|grafik|bagan|peta|denah|foto|ilustrasi)|(gambar|diagram|grafik|bagan|ilustrasi)\\s+(berikut|di atas|di bawah|tersebut|disamping)"
-    )
-    private val RS_IMG_LINE_RE = Regex("(?i)^(gambar|image|foto|ilustrasi)(\\s+(opsi|soal|pilihan))?(\\s+[a-e0-9])?$")
-
-    /** Pecah isi layar menjadi soal-soal (nomor, baris-baris, ada gambar): hanya soal dan pilihannya, tanpa header, tombol, dan bilah browser. */
-    private fun rsExtract(raw: List<Pair<Rect, String>>, h: Int): List<Triple<Int?, List<String>, Boolean>> {
-        // nomor di judul halaman ("Soal Nomor 5") dibaca sebelum header dibuang
-        val titleNo = raw.firstNotNullOfOrNull {
-            Regex("^\\s*soal(\\s+nomor)?\\s*(\\d{1,3})\\b", RegexOption.IGNORE_CASE).find(it.second)?.groupValues?.get(2)?.toIntOrNull()
-        }
-        // bilah status/alamat di atas dan bilah navigasi di bawah (7% layar) bukan bagian soal
-        val inBody = raw.filter { val cy = (it.first.top + it.first.bottom) / 2; h <= 0 || (cy > h * 0.07 && cy < h * 0.93) }
-        // keterangan gambar dari aksesibilitas ("Gambar opsi A", "Gambar soal"): soal ini bergambar
-        val imgNode = inBody.any { RS_IMG_LINE_RE.matches(it.second.trim()) || it.second.contains("Gambar opsi", true) }
-        // potongan sebaris digabung (huruf pilihan terpisah dari teksnya)
-        val merged = rsJoinLetters(inBody)
-        val pre = Regex("^(soal|pertanyaan|question)\\s*(no\\.?\\s*)?\\d{1,3}\\s*[:.)\\-]\\s*", RegexOption.IGNORE_CASE)
-        val all = merged.map { (r, t) ->
-            val isImgLine = RS_IMG_LINE_RE.matches(t.trim())
-            RsLine(r, t.replace(pre, ""), !isImgLine && (Prefs.isHeaderLine(t) || rsIsChrome(t)))
-        }
-        if (all.none { !it.head }) return emptyList()
-        val out = ArrayList<Triple<Int?, List<String>, Boolean>>()
-        fun add(no: Int?, ls: List<String>) {
-            val body = ls.filter { !RS_IMG_LINE_RE.matches(it.trim()) }
-            if (body.isEmpty()) return
-            val img = imgNode || RS_IMG_RE.containsMatchIn(body.joinToString(" "))
-            out.add(Triple(no, body, img))
-        }
-        val bodyOnly = all.filter { !it.head }.map { it.r to it.t }
-        if (ansIsMulti(bodyOnly)) {
-            val qs = ansFindQuestions(bodyOnly)
-            for ((i, q) in qs.withIndex()) {
-                val top = bodyOnly[q.idx].first.top
-                val bottom = if (i + 1 < qs.size) bodyOnly[qs[i + 1].idx].first.top else Int.MAX_VALUE
-                rsCore(all.filter { it.r.top >= top && it.r.top < bottom })?.let { add(q.no, it) }
-            }
-        } else {
-            rsCore(all)?.let { add(titleNo, it) }
-        }
-        return out
-    }
-
-    /** Soal bergambar: simpan tangkapan layar (sekali per soal) di Pictures/flooww/rekam-soal-<waktu>/ dan catat namanya di soal. */
-    private fun rsSaveImage(item: RsItem) {
-        item.imgFile = "" // tandai sedang diproses supaya tidak diulang
-        ansShot { bmp ->
-            if (bmp == null) {
-                item.imgFile = null
-                return@ansShot
-            }
-            Thread {
-                val folder = "rekam-soal-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date(rsStart))
-                val name = "gambar-" + item.id.toString().padStart(2, '0') + ".png"
-                val where = try {
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        val cv = android.content.ContentValues().apply {
-                            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
-                            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
-                            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/flooww/$folder")
-                        }
-                        val u = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)!!
-                        contentResolver.openOutputStream(u)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                        "Pictures/flooww/$folder/$name"
-                    } else {
-                        val dir = File(getExternalFilesDir(null), folder).apply { mkdirs() }
-                        File(dir, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                        "$folder/$name"
-                    }
-                } catch (e: Exception) {
-                    null
-                }
-                ui.post { item.imgFile = where ?: null }
-            }.start()
-        }
-    }
-
-    private fun rsTick(gen: Int) {
-        if (!rsOn || gen != rsGen) return
-        fun next(delay: Long = 2000L) {
-            if (rsOn && gen == rsGen) ui.postDelayed({ rsTick(gen) }, delay)
-        }
-        val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
-        if (!pm.isInteractive || ClickService.activePkg() == packageName) {
-            next(3000L)
-            return
-        }
-        val nl = try { ClickService.readLines() } catch (e: Exception) { emptyList() }
-        val total = nl.sumOf { it.second.length }
-        fun handle(lines: List<Pair<Rect, String>>, h: Int) {
-            val fp = lines.joinToString("|") { it.second }
-            if (fp != rsFp) {
-                // layar berubah: hitung ulang, tunggu sampai diam
-                rsFp = fp
-                rsSame = 0
-                rsPending = rsExtract(lines, h)
-                return
-            }
-            // layar sama dengan pembacaan sebelumnya (sudah selesai dimuat/digulir): baru dicatat, sekali saja
-            if (++rsSame != 1) return
-            var changed = false
-            for ((no, ls, img) in rsPending) {
-                val (item, ch) = rsAdd(no, ls, img)
-                if (ch) changed = true
-                if (item.img && item.imgFile == null) rsSaveImage(item)
-            }
-            if (changed) try { rsDraftFile().writeText(rsBuildText()) } catch (e: Exception) {}
-        }
-        if (total >= 30) {
-            handle(nl, realSize().second)
-            next()
-            return
-        }
-        // layar tanpa teks (gambar): OCR, paling cepat tiap 4 detik, supaya hemat baterai
-        val now = System.currentTimeMillis()
-        if (now - rsLastOcr < 4000L) {
-            next()
-            return
-        }
-        rsLastOcr = now
-        var done = false
-        ui.postDelayed({ if (!done) { done = true; next() } }, 9000L) // pengaman bila OCR macet
-        ansRead(false, { false }) { src, _ ->
-            if (done) return@ansRead
-            done = true
-            if (rsOn && gen == rsGen && src != null) handle(src.lines, src.h)
-            next()
-        }
     }
 
     // ---------- Baca: kotak seleksi, teks dalam kotak dibaca lewat aksesibilitas lalu dikirim ke AI ----------
@@ -3609,7 +3163,6 @@ class FloatService : Service() {
             i == M_LIVE -> toggleLive()
             i == M_READ -> showReadBox()
             i == M_ANS -> showAnswerPill()
-            i == M_REC -> toggleRekamSoal()
             i == M_OFF -> confirmOff()
             else -> openTool(i)
         }

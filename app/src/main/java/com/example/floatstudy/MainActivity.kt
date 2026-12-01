@@ -497,7 +497,7 @@ class MainActivity : Activity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     val li = License.info(this)
                     val cur = BuildConfig.VERSION_NAME.ifBlank { BuildConfig.VERSION_CODE.toString() }
-                    // popup muncul setiap aplikasi dibuka selama ada versi baru, tanpa "lewati"
+                    // popup muncul setiap aplikasi dibuka selama masih ada versi baru
                     fun popup(i: Updater.Info) = UpdateDialog.show(
                         this, i, if (BuildConfig.IS_UJI) "flooww uji" else "flooww", cur, Prefs.bubbleColor(this),
                         onLater = { }, onStatus = { t -> msg.text = t }

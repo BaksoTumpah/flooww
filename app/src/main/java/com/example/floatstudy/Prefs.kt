@@ -292,6 +292,20 @@ object Prefs {
 
     /** Chat dan Auto Jawab dihapus: pilihan gestur lama digeser ke urutan baru (yang menunjuk fitur terhapus jadi "Tidak ada"). */
     private fun migrateGestures(c: Context) {
+        migrateGestures5(c)
+        val sp = sp(c)
+        if (!sp.getBoolean("gmig6", false)) {
+            // tile Rekam soal (id 15) dihapus: pilihan gestur itu (17) jadi "Tidak ada", "Deteksi rekam" pindah dari 18 ke 17
+            val e6 = sp.edit()
+            for (k in gestureKeys) when (sp.getInt(k, -1)) {
+                17 -> e6.putInt(k, 0)
+                18 -> e6.putInt(k, 17)
+            }
+            e6.putBoolean("gmig6", true).apply()
+        }
+    }
+
+    private fun migrateGestures5(c: Context) {
         val sp = sp(c)
         if (sp.getBoolean("gmig4", false) && !sp.getBoolean("gmig5", false)) {
             // tile Rekam soal (id 15) menambah satu pilihan: "Deteksi rekam" pindah dari 17 ke 18
@@ -342,7 +356,7 @@ object Prefs {
     /** Nama semua tile menu bubble, urutannya sama dengan indeks di FloatService. */
     val MENU_NAMES = listOf(
         "Tanya AI", "Salin", "Terjemah", "Screenshot", "Browser",
-        "Kalkulator", "Auto Clicker", "Apps", "Catatan", "Galeri", "Live", "OCR", "Matikan", "Kamera", "Answer", "Rekam soal"
+        "Kalkulator", "Auto Clicker", "Apps", "Catatan", "Galeri", "Live", "OCR", "Matikan", "Kamera", "Answer"
     )
 
     /** Id tile Matikan (selalu tampil). Tile baru ditambah di belakang dan disisipkan sebelum Matikan di urutan. */
@@ -351,8 +365,8 @@ object Prefs {
     /** Id semua tile yang bisa disembunyikan (semua kecuali Matikan), sesuai urutan MENU_NAMES. */
     val TILE_IDS: List<Int> get() = MENU_NAMES.indices.filter { it != OFF_ID }
 
-    /** Urutan bawaan tile di menu bubble (id tile = indeks MENU_NAMES), dari kiri atas: OCR, Tanya AI, Answer, Browser, Live, Salin, Terjemah, Kalkulator, Catatan, Rekam soal, Screenshot, Galeri, Kamera, Apps, Auto Clicker, Matikan. */
-    val MENU_DEF_ORDER = listOf(11, 0, 14, 4, 10, 1, 2, 5, 8, 15, 3, 9, 13, 7, 6, 12)
+    /** Urutan bawaan tile di menu bubble (id tile = indeks MENU_NAMES), dari kiri atas: OCR, Tanya AI, Answer, Browser, Live, Salin, Terjemah, Kalkulator, Catatan, Screenshot, Galeri, Kamera, Apps, Auto Clicker, Matikan. */
+    val MENU_DEF_ORDER = listOf(11, 0, 14, 4, 10, 1, 2, 5, 8, 3, 9, 13, 7, 6, 12)
 
     /** Urutan tile yang dipilih pengguna. Id tidak dikenal dibuang, tile yang belum tercatat ditambahkan di akhir sesuai urutan bawaan. */
     fun menuOrder(c: Context): List<Int> {
@@ -362,13 +376,8 @@ object Prefs {
             .filter { it in MENU_NAMES.indices }.distinct()
         val missing = MENU_DEF_ORDER.filter { it !in saved }
         // tile baru (mis. Kamera) disisipkan sebelum Matikan agar Matikan tetap di ujung
-        // Rekam soal selalu disisipkan tepat setelah Catatan (bila Catatan ada di urutan tersimpan)
         val res = saved.toMutableList()
-        val afterNote = res.indexOf(8)
-        val rest = if (15 in missing && 15 !in res && afterNote >= 0) {
-            res.add(afterNote + 1, 15)
-            missing.filter { it != 15 }
-        } else missing
+        val rest = missing
         val off = res.indexOf(OFF_ID)
         return if (off >= 0 && rest.isNotEmpty()) res.take(off) + rest.filter { it != OFF_ID } + res.drop(off)
         else res + rest
