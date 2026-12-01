@@ -18,8 +18,8 @@ android {
         setProperty("archivesBaseName", "flooww")
         minSdk = 26
         targetSdk = 34
-        versionCode = 34
-        versionName = "34"
+        versionCode = 35
+        versionName = "35"
         // alamat Firebase Realtime Database (data trial) dan berkas info pembaruan; bisa diisi lewat env CI
         buildConfigField("String", "TRIAL_DB_URL", "\"" + (System.getenv("FLOOWW_DB_URL") ?: "") + "\"")
         // versi uji ("flooww uji", buildType uji) memakai sistem pembaruan sendiri dan tidak terkena batas versi lisensi
