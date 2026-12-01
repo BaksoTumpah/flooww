@@ -27,6 +27,13 @@
         }
       }
     },
+    "rating": {
+      ".read": true,
+      "$k": {
+        ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 === 0",
+        ".write": "$k.matches(/^c[1-5]$/) && (newData.val() === (data.exists() ? data.val() : 0) + 1 || (data.exists() && data.val() > 0 && newData.val() === data.val() - 1) || (data.exists() && newData.val() === data.val()))"
+      }
+    },
     "stats": {
       ".read": true,
       "visits": {

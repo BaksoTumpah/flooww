@@ -174,6 +174,17 @@ button { font: inherit; color: inherit; }
 .honest strong { display: block; font: 600 1rem var(--font-display); margin-bottom: 0.4rem; }
 
 /* unduh */
+.rate { margin-top: 2.25rem; padding: 1.35rem; border-radius: 1.25rem; background: var(--surface); border: 1px solid color-mix(in srgb, var(--c) 40%, var(--line)); text-align: center; }
+.rate h3 { font: 700 1.1rem var(--font-display); margin: 0 0 0.25rem; }
+.rate .rate-sum { color: var(--muted); font-size: 0.95rem; min-height: 1.4em; margin: 0 0 0.9rem; }
+.stars { display: inline-flex; gap: 0.35rem; }
+.stars button { background: none; border: 0; padding: 0.2rem; cursor: pointer; line-height: 0; color: var(--muted); border-radius: 0.5rem; }
+.stars button svg { width: 2.4rem; height: 2.4rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.stars button:disabled { opacity: 0.45; cursor: not-allowed; }
+.stars button.on { color: var(--amber); }
+.stars button.on svg { fill: currentColor; }
+.stars button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.rate .rate-note { color: var(--muted); font-size: 0.85rem; margin: 0.9rem 0 0; min-height: 1.3em; }
 .dl-grid { display: grid; grid-template-columns: 1fr; gap: 2.5rem; margin-top: 2.25rem; }
 .dl-grid > * { min-width: 0; }
 .spec { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.65rem; }
@@ -641,7 +652,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
       var mono = /^[a-z0-9_]+(\.[a-z0-9_]+)+$/i.test(fill(s.value, c));
       return '<div><dt>' + F(s.label) + '</dt><dd' + (mono ? ' class="mono"' : '') + '>' + F(s.value) + '</dd></div>';
     }).join('') + '</dl>');
-    h.push('<div class="cta dl-cta"><a class="btn btn-primary" href="' + apk + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btn) + '</a>' + (apk32 ? '<a class="btn btn-ghost" href="' + apk32 + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btn32) + '</a>' : '') + (apkU ? '<a class="btn btn-ghost" href="' + apkU + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btnU || 'Unduh universal {versi}') + '</a>' : '') + '</div>' + (c.unduh.which ? '<p class="fine">' + F(c.unduh.which) + '</p>' : '') + '</div>' + '<div>' + stepsHTML(c.unduh.steps, F) + '<h3 class="up-h">' + F(c.unduh.upTitle) + '</h3>' + stepsHTML(c.unduh.upSteps, F) + '</div></div></div></section>');
+    h.push('<div class="cta dl-cta"><a class="btn btn-primary" data-act="apkdl" href="' + apk + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btn) + '</a>' + (apk32 ? '<a class="btn btn-ghost" data-act="apkdl" href="' + apk32 + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btn32) + '</a>' : '') + (apkU ? '<a class="btn btn-ghost" data-act="apkdl" href="' + apkU + '" target="_blank" rel="noopener">' + icon('i-dl') + F(c.unduh.btnU || 'Unduh universal {versi}') + '</a>' : '') + '</div>' + (c.unduh.which ? '<p class="fine">' + F(c.unduh.which) + '</p>' : '') + '</div>' + '<div>' + stepsHTML(c.unduh.steps, F) + '<h3 class="up-h">' + F(c.unduh.upTitle) + '</h3>' + stepsHTML(c.unduh.upSteps, F) + '</div></div>' + ratingHTML() + '</div></section>');
 
     var r = c.lisensi.receipt;
     h.push('<section class="sec" id="lisensi" style="--c: var(--amber)"><div class="in">' + shHTML('i-ticket', c.lisensi.title, F) + '<p class="lead-in">' + F(c.lisensi.lead) + '</p><div class="lic-grid">' + stepsHTML(c.lisensi.steps, F));
@@ -709,6 +720,74 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
     }).catch(function () { counterStarted = false; });
   }
 
+  /* ---------- rating bintang (anonim: hanya angka hitungan per bintang, tanpa data pribadi) ---------- */
+  var rate = { c: null, mine: 0, busy: false, msg: '' };
+  var STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.4l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17.3l-5.4 2.8 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>';
+  /* rating hanya untuk perangkat yang sudah menekan salah satu dari 3 tombol unduh (atau sudah pernah menilai) */
+  function rateCan() { return flag('localStorage', 'flooww.dl') || rateMine() > 0; }
+  function rateMine() { try { var v = parseInt(window.localStorage.getItem('flooww.rate'), 10); return v >= 1 && v <= 5 ? v : 0; } catch (e) { return 0; } }
+  function rateSum() {
+    if (!rate.c) return 'Memuat rating…';
+    var n = 0, t = 0, k;
+    for (k = 1; k <= 5; k++) { n += rate.c[k]; t += rate.c[k] * k; }
+    if (!n) return 'Belum ada rating. Jadilah yang pertama.';
+    return 'Rata-rata ' + (t / n).toFixed(1).replace('.', ',') + ' dari 5 · ' + fmtN(n) + ' penilaian';
+  }
+  function ratingHTML() {
+    if (isDevRoute() || pathDev() || !counterBase()) return '';
+    rate.mine = rateMine();
+    var b = '';
+    for (var i = 1; i <= 5; i++) b += '<button type="button" data-act="rate" data-i="' + i + '" class="' + (i <= rate.mine ? 'on' : '') + '"' + (rateCan() ? '' : ' disabled') + ' aria-label="Beri ' + i + ' bintang">' + STAR + '</button>';
+    return '<div class="rate" id="rate" style="--c: var(--amber)"><h3>Beri rating flooww</h3><p class="rate-sum" id="rateSum" aria-live="polite">' + esc(rateSum()) + '</p><div class="stars" role="group" aria-label="Rating 1 sampai 5 bintang">' + b + '</div><p class="rate-note" id="rateNote" aria-live="polite">' + esc(rateNoteText()) + '</p></div>';
+  }
+  function rateNoteText() {
+    if (rate.msg) return rate.msg;
+    if (!rateCan()) return 'Tekan salah satu tombol unduh di atas untuk memberi rating.';
+    return rate.mine ? 'Rating kamu: ' + rate.mine + ' bintang. Ketuk bintang lain untuk mengganti.' : 'Anonim. Satu perangkat satu rating, tetap bisa diganti.';
+  }
+  function rateRefresh() {
+    var el = $('rateSum'), nt = $('rateNote'), r = $('rate');
+    if (el) el.textContent = rateSum();
+    if (nt) nt.textContent = rateNoteText();
+    if (r) Array.prototype.forEach.call(r.querySelectorAll('.stars button'), function (b, i) { b.className = (i + 1) <= rate.mine ? 'on' : ''; b.disabled = !rateCan(); });
+  }
+  function rateFetch(base) {
+    return fetch(base + '/rating.json').then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('rate')); }).then(function (v) {
+      var c = {}; v = v || {};
+      for (var k = 1; k <= 5; k++) c[k] = Math.max(0, parseInt(v['c' + k], 10) || 0);
+      return c;
+    });
+  }
+  function loadRating() {
+    var base = counterBase();
+    if (!base || !window.fetch || !$('rate')) return;
+    rateFetch(base).then(function (c) { rate.c = c; rateRefresh(); }).catch(function () { rate.msg = 'Rating belum bisa dimuat.'; rateRefresh(); rate.msg = ''; });
+  }
+  function sendRating(n, tries) {
+    var base = counterBase(), old = rateMine();
+    if (!base || rate.busy || n === old) return;
+    rate.busy = true; rate.msg = 'Menyimpan…'; rateRefresh();
+    (function attempt(left) {
+      rateFetch(base).then(function (c) {
+        var body = {};
+        body['c' + n] = c[n] + 1;
+        if (old) body['c' + old] = Math.max(0, c[old] - 1);
+        return fetch(base + '/rating.json', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(function (r) {
+          if (!r.ok) return Promise.reject(new Error('w'));
+          c[n] += 1; if (old) c[old] = Math.max(0, c[old] - 1);
+          return c;
+        });
+      }).then(function (c) {
+        try { window.localStorage.setItem('flooww.rate', String(n)); } catch (e) { }
+        rate.c = c; rate.mine = n; rate.busy = false; rate.msg = 'Terima kasih! Rating kamu: ' + n + ' bintang.'; rateRefresh(); rate.msg = '';
+      }).catch(function () {
+        // bentrok dengan penilai lain di saat yang sama: baca ulang lalu coba lagi
+        if (left > 0) { setTimeout(function () { attempt(left - 1); }, 300); return; }
+        rate.busy = false; rate.msg = 'Gagal menyimpan rating. Coba lagi nanti.'; rateRefresh(); rate.msg = '';
+      });
+    })(tries == null ? 3 : tries);
+  }
+
   function renderSite() {
     syncSeo(content);
     app.innerHTML = siteHTML(content);
@@ -719,6 +798,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
     var hash = location.hash;
     if (hash && hash !== '#developer' && hash.length > 1) { var el = $(hash.slice(1)); if (el && el.scrollIntoView) el.scrollIntoView(); }
     loadCounter();
+    loadRating();
   }
 
   /* ---------- login developer ---------- */
@@ -932,6 +1012,8 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
       case 'bubble':
         st.open = !st.open; $('menu').hidden = !st.open; el.setAttribute('aria-expanded', st.open ? 'true' : 'false'); break;
       case 'tool': selectTool(i); break;
+      case 'rate': if (rateCan()) sendRating(i); break;
+      case 'apkdl': setFlag('localStorage', 'flooww.dl'); rateRefresh(); break;
       case 'copy-num': {
         var cp = content.kontak.copy, num = '+' + waDigits(content);
         var done = function () { el.textContent = fill(cp.done, content); setTimeout(function () { el.textContent = fill(cp.idle, content); }, 1800); };
