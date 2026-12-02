@@ -2346,8 +2346,10 @@ class FloatService : Service() {
     private val ANS_BAD_RE = Regex("tidak (dapat |bisa |cukup )?(terbaca|dibaca|jelas|terlihat|lengkap|memadai|ada soal)|(soal|pilihan|teks)[^\\n]{0,20}(terpotong|tidak lengkap|kurang lengkap)|(tidak (dapat|bisa) (memberikan|mengisi|membantu|menjawab))|belum jelas|informasi[^\\n]{0,20}tidak lengkap|\\b(incomplete|unreadable|cannot read)\\b", RegexOption.IGNORE_CASE)
     private val ANS_NOTE = "\nBila soal atau pilihan tampak terpotong atau kurang lengkap, tetap pilih jawaban yang paling mungkin. Jangan menulis keterangan seperti \"soal tidak lengkap\"."
 
-    private val ANS_PROMPT_SHORT = "Ini soal jawaban singkat (isian, tanpa pilihan). Balas SATU baris saja, tanpa penjelasan, dengan format persis: " +
-        "HASIL-ISIAN: [jawaban singkat saja]"
+    private val ANS_PROMPT_SHORT = "Ini soal tanpa pilihan berhuruf (isian, atau pilihan tanpa huruf seperti Google Form). " +
+        "Bila soal punya pilihan, tulis ISI pilihan yang benar PERSIS seperti tertulis di layar (tanpa mengubah kata); bila yang benar lebih dari satu, pisahkan dengan titik koma. " +
+        "Bila isian, tulis jawaban singkat saja. Balas SATU baris saja, tanpa penjelasan, dengan format persis: " +
+        "HASIL-ISIAN: [isi pilihan atau jawaban singkat]"
 
     private val ANS_PROMPT = "Ini soal. Tentukan jenisnya lalu balas SATU baris saja, tanpa penjelasan, sesuai jenis:\n" +
         "- pilihan ganda (satu jawaban): HASIL-JAWABAN: [huruf]. [isi pilihan singkat]\n" +
@@ -2790,6 +2792,9 @@ class FloatService : Service() {
     }
 
     private var ansChosen: List<Pair<Char, String>> = emptyList()
+    /** Jawaban tanpa huruf pilihan (Google Form dsb): kotak dikunci ke TEKS pilihan di layar. */
+    private var ansTextMode = false
+    private var ansChosenT: List<String> = emptyList()
     private var ansQ: String = ""
     private var ansScanSeq = 0
 
@@ -2875,6 +2880,7 @@ class FloatService : Service() {
                 }
                 ansMulti = null
                 ansReply = rep
+                ansTextMode = false
                 ansRender(rep, src.lines, src.w, src.h, true)
             }
             ansRecord(src, if (multi && numbered.isNotEmpty()) numbered else listOf(reps.last()), multi && numbered.isNotEmpty())
@@ -2896,7 +2902,26 @@ class FloatService : Service() {
                     .joinToString(", ") { it.groupValues[1] + "-" + it.groupValues[2].uppercase() }
                 items.add(null to pairs.ifBlank { rep.text.take(600) })
             }
-            'I' -> items.add(null to rep.text.take(600))
+            'I' -> {
+                // soal tanpa huruf pilihan (Google Form, dsb): cari teks jawaban di layar lalu kotakkan pilihannya
+                val texts = if (initial) rep.text.split(Regex("[;\\n]")).map { it.trim() }.filter { it.isNotEmpty() }.take(6) else ansChosenT
+                val boxes = texts.mapNotNull { ansFindText(lines, it, bw, bh) }
+                if (boxes.isNotEmpty()) {
+                    if (initial) {
+                        ansChosenT = texts
+                        ansQ = ""
+                    }
+                    ansTextMode = true
+                    for (b in boxes) items.add(b to "")
+                    items.add(null to rep.text.take(600))
+                } else if (!initial) {
+                    hideAnsBox()
+                    return
+                } else {
+                    ansTextMode = false
+                    items.add(null to rep.text.take(600))
+                }
+            }
             else -> {
                 val (letters, rest) = ansLetters(rep.text)
                 // balasan yang menyebut hampir semua pilihan dianggap tidak bisa dipercaya: cukup tulisan
@@ -2918,7 +2943,8 @@ class FloatService : Service() {
                     val missing = ArrayList<Char>()
                     val boxed = ArrayList<Char>()
                     for ((ch, stored) in ansChosen) {
-                        val k = opts.indexOfFirst { it.letter == ch && ansSame(it.text, stored) }
+                        // pilihan dilacak lewat teksnya (huruf bisa berubah atau tidak ada); huruf dipakai hanya bila teks pilihan kosong
+                        val k = if (stored.isNotBlank()) opts.indexOfFirst { ansSame(it.text, stored) } else opts.indexOfFirst { it.letter == ch }
                         if (k < 0) {
                             missing.add(ch)
                             continue
@@ -2952,7 +2978,7 @@ class FloatService : Service() {
         if (ansRunning) return
         if (ansMulti == null) {
             val rep = ansReply ?: return
-            if (rep.kind != 'J') return
+            if (rep.kind != 'J' && !ansTextMode) return
         }
         if (known) {
             for (v in ansMovers) v.translationY += -dy.toFloat()
@@ -2989,7 +3015,7 @@ class FloatService : Service() {
         val rep = ansReply
         val multiReps = ansMulti
         if ((rep == null && multiReps == null) || ansRunning || ansBox == null || !ansFromText || ansReading) return@Runnable
-        if (multiReps == null && rep?.kind != 'J') return@Runnable
+        if (multiReps == null && rep?.kind != 'J' && !ansTextMode) return@Runnable
         ansReading = true
         ansLastRead = android.os.SystemClock.elapsedRealtime()
         // baca pohon aksesibilitas di thread latar supaya thread utama (dan layanan aksesibilitas) tidak tersendat
@@ -3036,6 +3062,56 @@ class FloatService : Service() {
             if (multiReps != null) ansRenderMulti(multiReps, src.lines, src.w, src.h, false)
             else if (rep != null) ansRender(rep, src.lines, src.w, src.h, false)
         }
+    }
+
+    private fun ansBigrams(t: String): Set<String> = if (t.length < 2) setOf(t) else (0 until t.length - 1).map { t.substring(it, it + 2) }.toSet()
+
+    /**
+     * Cari pilihan di layar lewat TEKS-nya (tanpa huruf): satu sampai empat baris berurutan yang isinya sama dengan jawaban.
+     * Yang paling mirip menang; bila sama, yang paling bawah (pilihan ada di bawah soal). Kotak melebar ke kiri untuk bulatan/kotak centang.
+     */
+    private fun ansFindText(lines: List<Pair<Rect, String>>, ans: String, sw: Int, sh: Int): Rect? {
+        val nt = ansNorm(ans)
+        if (nt.length < 2) return null
+        val bt = ansBigrams(nt)
+        var best: Rect? = null
+        var bestScore = Float.MAX_VALUE
+        for (i in lines.indices) {
+            val u = Rect(lines[i].first)
+            var joined = ""
+            for (j in i until minOf(i + 4, lines.size)) {
+                val r = lines[j].first
+                if (j > i) {
+                    val prev = lines[j - 1].first
+                    if (r.top - prev.bottom > maxOf(prev.height(), dp(14)) * 1.2f || kotlin.math.abs(r.left - lines[i].first.left) > dp(30)) break
+                    u.union(r)
+                }
+                joined += lines[j].second
+                val nj = ansNorm(joined)
+                if (nj.length < 2) continue
+                val lo = minOf(nj.length, nt.length).toFloat()
+                val hi = maxOf(nj.length, nt.length).toFloat()
+                val score: Float = when {
+                    nj == nt -> 0f
+                    lo / hi >= 0.75f && (nj.contains(nt) || nt.contains(nj)) -> 1f - lo / hi
+                    else -> {
+                        val bj = ansBigrams(nj)
+                        val jac = bj.intersect(bt).size.toFloat() / bj.union(bt).size
+                        if (jac >= 0.75f) 1.5f - jac else Float.MAX_VALUE
+                    }
+                }
+                if (score <= bestScore) {
+                    bestScore = score
+                    best = Rect(u)
+                }
+            }
+        }
+        val b = best ?: return null
+        val pad = dp(3)
+        return Rect(
+            (b.left - dp(44)).coerceAtLeast(0), (b.top - pad).coerceAtLeast(0),
+            (b.right + pad + dp(6)).coerceAtMost(sw), (b.bottom + pad).coerceAtMost(sh)
+        )
     }
 
     /** Kotak satu pilihan: baris huruf pilihan ditambah baris di bawahnya yang menyambung (teks panjang, pecahan) sampai pilihan berikutnya. */
