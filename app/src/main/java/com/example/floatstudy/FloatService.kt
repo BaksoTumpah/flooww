@@ -2340,6 +2340,7 @@ class FloatService : Service() {
     private var ansLastRect: Rect? = null
     private var ansLastLabel: String? = null
 
+    private val ANS_LONE_RE = Regex("^\\s*[\\(\\[]?([A-E])[\\.\\)\\]:]?\\s*$")
     private val ANS_OPT_RE = Regex("^\\s*[\\(\\[]?([A-Ea-e])\\s*[\\.\\)\\]:]\\s*(.*)$")
     /** Balasan AI yang bukan jawaban ("soal tidak lengkap", "tidak terbaca", ...). */
     private val ANS_BAD_RE = Regex("tidak (dapat |bisa |cukup )?(terbaca|dibaca|jelas|terlihat|lengkap|memadai|ada soal)|(soal|pilihan|teks)[^\\n]{0,20}(terpotong|tidak lengkap|kurang lengkap)|(tidak (dapat|bisa) (memberikan|mengisi|membantu|menjawab))|belum jelas|informasi[^\\n]{0,20}tidak lengkap|\\b(incomplete|unreadable|cannot read)\\b", RegexOption.IGNORE_CASE)
@@ -2623,10 +2624,24 @@ class FloatService : Service() {
         val out = ArrayList<AnsOpt>()
         for (i in from until minOf(to, lines.size)) {
             val l = lines[i]
-            val m = ANS_OPT_RE.find(l.second) ?: continue
-            val ch = m.groupValues[1].uppercase()[0]
-            if (!seen.add(ch)) continue
-            out.add(AnsOpt(ch, i, m.groupValues[2].trim()))
+            val m = ANS_OPT_RE.find(l.second)
+            if (m != null && m.groupValues[2].isNotBlank()) {
+                val ch = m.groupValues[1].uppercase()[0]
+                if (!seen.add(ch)) continue
+                out.add(AnsOpt(ch, i, m.groupValues[2].trim()))
+                continue
+            }
+            // huruf pilihan di lingkaran sendiri ("A"), isi pilihan di baris lain di sebelah kanannya (mis. soal CBT)
+            val lone = ANS_LONE_RE.find(l.second) ?: continue
+            val ch = lone.groupValues[1][0]
+            if (ch in seen) continue
+            val lr = l.first
+            val body = lines.withIndex().firstOrNull { (j, x) ->
+                j != i && x.first.left >= lr.right - dp(4) && x.first.centerY() >= lr.top - lr.height() / 2 && x.first.centerY() <= lr.bottom + lr.height() &&
+                    x.second.length >= 2 && !ANS_LONE_RE.matches(x.second)
+            } ?: continue
+            seen.add(ch)
+            out.add(AnsOpt(ch, i, body.value.second.trim()))
         }
         return out
     }
