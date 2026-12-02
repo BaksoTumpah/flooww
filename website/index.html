@@ -717,7 +717,15 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
       counter.uniq = v[1];
       var el = $('visitCount');
       if (el) el.innerHTML = counterText();
-    }).catch(function () { counterStarted = false; });
+    }).catch(function () {
+      // penulisan angka ditolak server (mis. bentrok): tetap tampilkan angka yang ada dengan membaca saja
+      Promise.all([statCall(base, 'visits', false), statCall(base, 'uniq', false)]).then(function (v) {
+        counter.visits = v[0];
+        counter.uniq = v[1];
+        var el = $('visitCount');
+        if (el) el.innerHTML = counterText();
+      }).catch(function () { counterStarted = false; });
+    });
   }
 
   /* ---------- catatan perangkat pengunjung (tanpa nama; ID acak per browser; dilihat pemilik di flow admin) ---------- */
@@ -903,6 +911,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
   var VERSI_HINT = 'Tulis {versi}, {ukuran}, {ukuran32}, {ukuranU}, atau {tanggal} untuk memasukkan data rilis terbaru otomatis dari GitHub.';
   var SECTIONS = [
     { id: 'tayang', label: 'Tayangkan', desc: 'Simpan, ekspor, dan impor seluruh teks situs.' },
+    { id: 'tamu', label: 'Tamu', desc: 'Perangkat yang pernah membuka situs: unduhan, versi, jumlah kunjungan, rating.' },
     { id: 'umum', label: 'Umum', desc: 'Judul tab, merek, versi, nomor WhatsApp, dan tautan.', blocks: [
       G('Situs', [F('meta.title', 'Judul tab browser'), F('brand.name', 'Nama merek di pojok kiri atas'), F('brand.aria', 'Label pembaca layar untuk merek')]),
       G('Mesin pencari (Google)', [F('meta.siteTitle', 'Judul yang tampil di Google dan tab', 'text', 'Mis. "flooww asisten belajar". Google membaca judul setelah situs dirender; judul di HTML statis tidak ikut berubah.'), F('meta.description', 'Deskripsi di Google', 'area', 'Sekitar 120 sampai 160 karakter.')]),
@@ -998,9 +1007,69 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
       '<div class="dv-row"><button type="button" class="btn btn-ghost btn-sm" data-act="drop-draft">Hapus draf di browser ini</button>' +
       '<button type="button" class="btn btn-ghost btn-sm" data-act="reset">' + (dev.confirm ? 'Yakin? Tekan sekali lagi' : 'Reset ke bawaan') + '</button></div></section>';
   }
+
+  /* ---------- Tamu: baca /visitor dari database dengan rahasia database (disimpan hanya di browser ini) ---------- */
+  var tamu = { secret: '', data: null, err: '', q: '', loading: false, confirm: '', msg: '' };
+  try { tamu.secret = window.localStorage.getItem('flooww.dbs') || ''; } catch (e) { }
+  function tamuUrl(path) { return counterBase() + path + '.json?auth=' + encodeURIComponent(tamu.secret); }
+  function tamuRefresh(keep) {
+    if (!tamu.secret) { tamu.err = 'Isi rahasia database dulu.'; renderPanel(); return; }
+    tamu.loading = true; tamu.err = ''; if (!keep) tamu.msg = ''; renderPanel();
+    fetch(tamuUrl('/visitor')).then(function (r) { return r.ok ? r.json() : Promise.reject(new Error(r.status === 401 || r.status === 403 ? 'Rahasia database salah (ditolak server).' : 'Gagal membaca database (' + r.status + ').')); })
+      .then(function (d) { tamu.data = d || {}; tamu.loading = false; renderPanel(); })
+      .catch(function (e) { tamu.loading = false; tamu.err = (e && e.message) || 'Gagal membaca database.'; renderPanel(); });
+  }
+  function tamuDeleteRating(id) {
+    var v = tamu.data && tamu.data[id]; var stars = v && v.rate && (v.rate.s || v.rate.stars || v.rate);
+    stars = parseInt(stars, 10);
+    fetch(tamuUrl('/visitor/' + id + '/rate'), { method: 'DELETE' }).then(function (r) {
+      if (!r.ok) throw new Error('Hapus ditolak (' + r.status + ').');
+      if (!(stars >= 1 && stars <= 5)) return;
+      return fetch(tamuUrl('/rating/c' + stars)).then(function (r2) { return r2.ok ? r2.json() : null; }).then(function (n) {
+        if (typeof n === 'number' && n > 0) return fetch(tamuUrl('/rating/c' + stars), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(n - 1) });
+      });
+    }).then(function () { tamu.confirm = ''; tamu.msg = 'Rating dihapus.'; tamuRefresh(true); })
+      .catch(function (e) { tamu.confirm = ''; tamu.msg = (e && e.message) || 'Gagal menghapus.'; renderPanel(); });
+  }
+  function tamuNum(x) { x = parseInt(x, 10); return isNaN(x) ? 0 : x; }
+  function tamuTime(t) { t = Number(t); if (!t) return '-'; try { return new Date(t).toLocaleString('id-ID'); } catch (e) { return '-'; } }
+  function tamuStars(v) { var r = v && v.rate; if (r == null) return 0; var n = parseInt(typeof r === 'object' ? (r.s || r.stars || r.v) : r, 10); return n >= 1 && n <= 5 ? n : 0; }
+  function tamuHTML() {
+    var h = '<section class="dv-card"><h3>Rahasia database</h3><p class="dv-hint">Tempel rahasia database Firebase. Hanya disimpan di browser ini, tidak ada di kode situs.</p>' +
+      '<div class="dv-f"><input type="password" id="tm-s" autocomplete="off" aria-label="Rahasia database" value="' + esc(tamu.secret) + '"></div>' +
+      '<div class="dv-row"><button type="button" class="btn btn-primary btn-sm" data-act="tm-load">' + (tamu.loading ? 'Memuat...' : 'Muat data tamu') + '</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-act="tm-forget">Lupakan rahasia</button></div>' +
+      '<p class="dv-msg' + (tamu.err ? ' bad' : tamu.msg ? ' ok' : '') + '" role="status">' + esc(tamu.err || tamu.msg) + '</p></section>';
+    if (!tamu.data) return h;
+    var ids = Object.keys(tamu.data), list = ids.map(function (id) { var v = tamu.data[id] || {}; v._id = id; return v; });
+    var visits = 0, dl = 0, d64 = 0, d32 = 0, dU = 0, rs = 0, rn = 0;
+    list.forEach(function (v) {
+      visits += tamuNum(v.n); var a = tamuNum(v.d64), b = tamuNum(v.d32), c = tamuNum(v.du);
+      d64 += a; d32 += b; dU += c; if (a + b + c > 0) dl++;
+      var st = tamuStars(v); if (st) { rs += st; rn++; }
+    });
+    h += '<section class="dv-card"><h3>Ringkasan</h3><p>Perangkat: <b>' + list.length + '</b> · Total kunjungan: <b>' + visits + '</b> · Perangkat yang klik unduh: <b>' + dl + '</b></p>' +
+      '<p>Klik unduh: 64-bit <b>' + d64 + '</b> · 32-bit <b>' + d32 + '</b> · Universal <b>' + dU + '</b></p>' +
+      '<p>Rating: <b>' + (rn ? (rs / rn).toFixed(1) : '-') + '</b> dari ' + rn + ' perangkat</p></section>';
+    var q = tamu.q.trim().toLowerCase();
+    var shown = list.filter(function (v) { return !q || JSON.stringify(v).toLowerCase().indexOf(q) >= 0; })
+      .sort(function (a, b) { return Number(b.last || 0) - Number(a.last || 0); });
+    h += '<section class="dv-card"><h3>Perangkat (' + shown.length + ')</h3><div class="dv-f"><input type="search" id="tm-q" placeholder="Cari model, OS, browser, ID..." aria-label="Cari tamu" value="' + esc(tamu.q) + '"></div></section>';
+    shown.slice(0, 200).forEach(function (v) {
+      var st = tamuStars(v), id = v._id;
+      h += '<section class="dv-card"><h3>' + esc(v.mdl || v.dev || 'Perangkat') + ' <small>· ' + esc(id.slice(0, 8)) + '</small></h3>' +
+        '<p class="dv-hint">' + esc([v.os, v.br, v.dev, v.scr, v.lang, v.tz].filter(Boolean).join(' · ')) + '</p>' +
+        '<p>Kunjungan: <b>' + tamuNum(v.n) + '</b> · Pertama: ' + esc(tamuTime(v.first)) + ' · Terakhir: ' + esc(tamuTime(v.last)) + '</p>' +
+        (v.ref ? '<p>Asal: ' + esc(v.ref) + '</p>' : '') +
+        '<p>Unduh: 64-bit <b>' + tamuNum(v.d64) + '</b> · 32-bit <b>' + tamuNum(v.d32) + '</b> · Universal <b>' + tamuNum(v.du) + '</b>' + (v.dlLast ? ' · terakhir ' + esc(tamuTime(v.dlLast)) : '') + '</p>' +
+        '<p>Rating: <b>' + (st ? st + ' bintang' : 'belum ada') + '</b></p>' +
+        (st ? '<div class="dv-row"><button type="button" class="btn btn-ghost btn-sm" data-act="tm-del" data-id="' + esc(id) + '">' + (tamu.confirm === id ? 'Yakin? Tekan sekali lagi' : 'Hapus rating') + '</button></div>' : '') + '</section>';
+    });
+    return h;
+  }
   function panelHTML() {
     var sec = SECTIONS.filter(function (s) { return s.id === dev.section; })[0] || SECTIONS[0];
-    return '<div class="dv-head"><h1>' + esc(sec.label) + '</h1><p>' + esc(sec.desc) + '</p></div>' + (sec.id === 'tayang' ? tayangHTML() : sec.blocks.map(blockHTML).join(''));
+    return '<div class="dv-head"><h1>' + esc(sec.label) + '</h1><p>' + esc(sec.desc) + '</p></div>' + (sec.id === 'tayang' ? tayangHTML() : sec.id === 'tamu' ? tamuHTML() : sec.blocks.map(blockHTML).join(''));
   }
   function navHTML() {
     return SECTIONS.map(function (s) { return '<button type="button" class="dv-tab" data-act="nav" data-s="' + s.id + '"' + (s.id === dev.section ? ' aria-current="page"' : '') + '>' + esc(s.label) + '</button>'; }).join('');
@@ -1065,6 +1134,8 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
   /* ---------- satu penangan klik dan ketik untuk seluruh halaman ---------- */
   app.addEventListener('input', function (e) {
     var t = e.target;
+    if (t.id === 'tm-s') { tamu.secret = t.value.trim(); try { window.localStorage.setItem('flooww.dbs', tamu.secret); } catch (x) { } return; }
+    if (t.id === 'tm-q') { tamu.q = t.value; var pos = t.selectionStart; renderPanel(); var n = $('tm-q'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (x) { } } return; }
     if (view === 'dev' && t.getAttribute && t.getAttribute('data-p')) { setPath(content, t.getAttribute('data-p'), t.value); touch(); }
   });
   app.addEventListener('change', function (e) {
@@ -1082,6 +1153,9 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
         st.open = !st.open; $('menu').hidden = !st.open; el.setAttribute('aria-expanded', st.open ? 'true' : 'false'); break;
       case 'tool': selectTool(i); break;
       case 'rate': if (rateCan()) sendRating(i); break;
+      case 'tm-load': tamuRefresh(); break;
+      case 'tm-forget': tamu.secret = ''; tamu.data = null; tamu.err = ''; tamu.msg = 'Rahasia dilupakan.'; try { window.localStorage.removeItem('flooww.dbs'); } catch (x) { } renderPanel(); break;
+      case 'tm-del': { var tid = el.getAttribute('data-id'); if (tamu.confirm === tid) tamuDeleteRating(tid); else { tamu.confirm = tid; renderPanel(); } break; }
       case 'apkdl': setFlag('localStorage', 'flooww.dl'); rateRefresh(); trackDownload(el.getAttribute('data-v')); break;
       case 'copy-num': {
         var cp = content.kontak.copy, num = '+' + waDigits(content);
