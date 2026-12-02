@@ -2343,7 +2343,18 @@ class FloatService : Service() {
     private val ANS_LONE_RE = Regex("^\\s*[\\(\\[]?([A-E])[\\.\\)\\]:]?\\s*$")
     private val ANS_OPT_RE = Regex("^\\s*[\\(\\[]?([A-Ea-e])\\s*[\\.\\)\\]:]\\s*(.*)$")
     /** Balasan AI yang bukan jawaban ("soal tidak lengkap", "tidak terbaca", ...). */
-    private val ANS_BAD_RE = Regex("tidak (dapat |bisa |cukup )?(terbaca|dibaca|jelas|terlihat|lengkap|memadai|ada soal)|(soal|pilihan|teks)[^\\n]{0,20}(terpotong|tidak lengkap|kurang lengkap)|(tidak (dapat|bisa) (memberikan|mengisi|membantu|menjawab))|belum jelas|informasi[^\\n]{0,20}tidak lengkap|\\b(incomplete|unreadable|cannot read)\\b", RegexOption.IGNORE_CASE)
+    private val ANS_BAD_RE = Regex("tidak (dapat |bisa |cukup )?(terbaca|dibaca|jelas|terlihat|lengkap|memadai|ada soal)|(soal|pilihan|teks)[^\\n]{0,20}(terpotong|tidak lengkap|kurang lengkap)|(tidak (dapat|bisa) (memberikan|mengisi|membantu|menjawab))|belum jelas|informasi[^\\n]{0,20}tidak lengkap|tidak (dapat|bisa) ditentukan|\\b(incomplete|unreadable|cannot read|cannot be determined|not enough information)\\b", RegexOption.IGNORE_CASE)
+    /** Alasan jelas bila AI menyatakan tidak bisa menjawab. */
+    private fun ansBadReason(t: String): String {
+        val x = t.lowercase()
+        return when {
+            Regex("gambar|diagram|grafik|foto|image|figure|chart").containsMatchIn(x) -> "Tidak bisa membaca gambar di soal"
+            Regex("rumus|persamaan|simbol|formula|equation|notasi").containsMatchIn(x) -> "Tidak bisa membaca rumus di soal"
+            Regex("jawaban|pilihan|opsi|option|choice").containsMatchIn(x) -> "Jawaban tidak lengkap: pilihan tidak terbaca utuh"
+            else -> "Soal tidak lengkap atau tidak terbaca"
+        }
+    }
+
     private val ANS_NOTE = "\nBila soal atau pilihan tampak terpotong atau kurang lengkap, tetap pilih jawaban yang paling mungkin. Jangan menulis keterangan seperti \"soal tidak lengkap\"."
 
     private val ANS_PROMPT_SHORT = "Ini soal tanpa pilihan berhuruf (isian, atau pilihan tanpa huruf seperti Google Form). " +
@@ -2874,8 +2885,9 @@ class FloatService : Service() {
                 val rep = reps.last()
                 if (ANS_BAD_RE.containsMatchIn(rep.text)) {
                     ansRecord(src, emptyList(), false)
-                    ansFinish("Soal tidak terbaca lengkap")
-                    toast("Answer: soal di layar tidak terbaca lengkap. Gulir agar soal dan pilihan utuh di layar, lalu coba lagi.")
+                    val why = ansBadReason(rep.text)
+                    ansFinish(why)
+                    toast("Answer: $why. Gulir agar soal dan pilihan utuh di layar, lalu coba lagi.")
                     return@ask
                 }
                 ansMulti = null
@@ -2943,8 +2955,22 @@ class FloatService : Service() {
                     val missing = ArrayList<Char>()
                     val boxed = ArrayList<Char>()
                     for ((ch, stored) in ansChosen) {
-                        // pilihan dilacak lewat teksnya (huruf bisa berubah atau tidak ada); huruf dipakai hanya bila teks pilihan kosong
-                        val k = if (stored.isNotBlank()) opts.indexOfFirst { ansSame(it.text, stored) } else opts.indexOfFirst { it.letter == ch }
+                        // urutan: HURUF dulu (dengan teks yang cocok, supaya soal lain tidak ikut), baru isi pilihan bila huruf tidak ada.
+                        // Teks pilihan yang mirip (rumus A-E hampir sama) tidak boleh mencocokkan pilihan lain: pencarian lewat teks harus persis dan tunggal.
+                        var k = opts.indexOfFirst { it.letter == ch && (stored.isBlank() || ansSame(it.text, stored)) }
+                        if (k >= 0 && stored.isNotBlank()) {
+                            // huruf sama tapi ada pilihan lain yang teksnya persis sama dengan yang tersimpan: pakai yang persis
+                            val ns = ansNorm(stored)
+                            if (ansNorm(opts[k].text) != ns) {
+                                val ex = opts.indices.filter { ansNorm(opts[it].text) == ns }
+                                if (ex.size == 1) k = ex[0]
+                            }
+                        }
+                        if (k < 0 && stored.isNotBlank()) {
+                            val ns = ansNorm(stored)
+                            val ex = opts.indices.filter { ansNorm(opts[it].text) == ns }
+                            if (ex.size == 1) k = ex[0]
+                        }
                         if (k < 0) {
                             missing.add(ch)
                             continue
