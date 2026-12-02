@@ -2649,12 +2649,12 @@ class FloatService : Service() {
             val ch = lone.groupValues[1][0]
             if (ch in seen) continue
             val lr = l.first
-            val body = lines.withIndex().firstOrNull { (j, x) ->
+            val body: IndexedValue<Pair<Rect, String>>? = lines.withIndex().firstOrNull { (j, x) ->
                 j != i && x.first.left >= lr.right - dp(4) && x.first.centerY() >= lr.top - lr.height() / 2 && x.first.centerY() <= lr.bottom + lr.height() &&
                     x.second.length >= 2 && !ANS_LONE_RE.matches(x.second)
-            } ?: continue
+            }
             seen.add(ch)
-            out.add(AnsOpt(ch, i, body.value.second.trim()))
+            out.add(AnsOpt(ch, i, body?.value?.second?.trim() ?: ""))
         }
         return out
     }
@@ -2917,7 +2917,8 @@ class FloatService : Service() {
             'I' -> {
                 // soal tanpa huruf pilihan (Google Form, dsb): cari teks jawaban di layar lalu kotakkan pilihannya
                 val texts = if (initial) rep.text.split(Regex("[;\\n]")).map { it.trim() }.filter { it.isNotEmpty() }.take(6) else ansChosenT
-                val boxes = texts.mapNotNull { ansFindText(lines, it, bw, bh) }
+                // pilihan berhuruf ada: jawaban 'I' (mis. a. Benar; b. Salah) cukup label saja, jangan dicari di layar
+                val boxes = if (opts.size >= 2 && initial) emptyList() else texts.mapNotNull { ansFindText(lines, it, bw, bh) }
                 if (boxes.isNotEmpty()) {
                     if (initial) {
                         ansChosenT = texts
@@ -3100,8 +3101,7 @@ class FloatService : Service() {
         val nt = ansNorm(ans)
         if (nt.length < 2) return null
         val bt = ansBigrams(nt)
-        var best: Rect? = null
-        var bestScore = Float.MAX_VALUE
+        val cands = ArrayList<Pair<Float, Rect>>()
         for (i in lines.indices) {
             val u = Rect(lines[i].first)
             var joined = ""
@@ -3126,13 +3126,15 @@ class FloatService : Service() {
                         if (jac >= 0.75f) 1.5f - jac else Float.MAX_VALUE
                     }
                 }
-                if (score <= bestScore) {
-                    bestScore = score
-                    best = Rect(u)
-                }
+                if (score < Float.MAX_VALUE) cands.add(score to Rect(u))
             }
         }
-        val b = best ?: return null
+        if (cands.isEmpty()) return null
+        val bs = cands.minOf { it.first }
+        val top = cands.filter { it.first <= bs + 0.001f }
+        // beberapa tempat sama baiknya (mis. tombol "Benar" berulang): ambigu, jangan menebak
+        val b = top.last().second
+        if (top.any { !Rect.intersects(it.second, b) }) return null
         val pad = dp(3)
         return Rect(
             (b.left - dp(44)).coerceAtLeast(0), (b.top - pad).coerceAtLeast(0),
@@ -3164,6 +3166,12 @@ class FloatService : Service() {
             u.union(r)
         }
         val pad = dp(3)
+        if (u.width() < o.width() * 3 && medGap > 0) {
+            // isi pilihan tidak terbaca sebagai teks (rumus gambar): kotakkan seluruh kartu pilihan di sekitar hurufnya
+            val m = (o.left - dp(13)).coerceAtLeast(0)
+            val half = (medGap * 0.45f).toInt()
+            return Rect(m, (o.centerY() - half).coerceAtLeast(0), (sw - m).coerceAtLeast(m + 1), (o.centerY() + half).coerceAtMost(sh))
+        }
         return Rect(
             (u.left - pad).coerceAtLeast(0), (u.top - pad).coerceAtLeast(0),
             (u.right + pad).coerceAtMost(sw), (u.bottom + pad).coerceAtMost(sh)
