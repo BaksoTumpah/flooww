@@ -2340,6 +2340,7 @@ class FloatService : Service() {
     private var ansLastRect: Rect? = null
     private var ansLastLabel: String? = null
 
+    private val ANS_OPT_BARE_RE = Regex("^\\s*([A-E])\\s+(\\S.{2,})$")
     private val ANS_LONE_RE = Regex("^\\s*[\\(\\[]?([A-E])[\\.\\)\\]:]?\\s*$")
     private val ANS_OPT_RE = Regex("^\\s*[\\(\\[]?([A-Ea-e])\\s*[\\.\\)\\]:]\\s*(.*)$")
     /** Balasan AI yang bukan jawaban ("soal tidak lengkap", "tidak terbaca", ...). */
@@ -2610,7 +2611,9 @@ class FloatService : Service() {
         val nl = ClickService.readLines()
         val opts = ansFindOptions(nl)
         val total = nl.sumOf { it.second.length }
-        val okText = total >= 30 && (!needOpts || opts.size >= 2)
+        // pilihan berhuruf yang isinya kosong di pohon aksesibilitas (rumus/gambar tidak terbaca sebagai teks): coba OCR layar
+        val blankOpt = opts.size >= 2 && opts.any { it.text.isBlank() }
+        val okText = total >= 30 && (!needOpts || opts.size >= 2) && !blankOpt
         if (okText) {
             if (!withShot) {
                 cb(AnsSrc(nl, rw, rh, true), null)
@@ -2624,22 +2627,53 @@ class FloatService : Service() {
         ui.postDelayed({
             ansShot { bmp ->
                 if (bmp == null) {
-                    cb(null, null)
+                    // tangkap layar tidak tersedia: pakai hasil baca teks bila ada, daripada gagal total
+                    if (nl.isNotEmpty() && total >= 30) cb(AnsSrc(nl, rw, rh, true), null) else cb(null, null)
                     return@ansShot
                 }
-                Ocr.lines(bmp) { res -> cb(AnsSrc(res.getOrNull() ?: emptyList(), bmp.width, bmp.height, false), bmp) }
+                Ocr.lines(bmp) { res ->
+                    val o = res.getOrNull() ?: emptyList()
+                    // OCR gagal atau kosong: kembali ke hasil baca teks bila ada
+                    if (o.isEmpty() && nl.isNotEmpty() && total >= 30) cb(AnsSrc(nl, rw, rh, true), bmp)
+                    else cb(AnsSrc(o, bmp.width, bmp.height, false), bmp)
+                }
             }
         }, if (hid) 80L else 0L)
     }
 
     private fun ansFindOptions(lines: List<Pair<Rect, String>>, from: Int = 0, to: Int = lines.size): List<AnsOpt> {
+        val r = ansFindOptionsRaw(lines, from, to)
+        if (r.size >= 2) return r
+        // cadangan: huruf pilihan tanpa titik atau kurung ("A mengucapkan salam"), hanya bila urut A, B, ...
+        val alt = ArrayList<AnsOpt>()
+        for (i in from until minOf(to, lines.size)) {
+            val m = ANS_OPT_BARE_RE.find(lines[i].second) ?: continue
+            val ch = m.groupValues[1][0]
+            if (alt.isEmpty()) {
+                if (ch == 'A') alt.add(AnsOpt(ch, i, m.groupValues[2].trim()))
+            } else if (ch == alt.last().letter + 1) {
+                alt.add(AnsOpt(ch, i, m.groupValues[2].trim()))
+            }
+        }
+        return if (alt.size >= 2) alt else r
+    }
+
+    private fun ansFindOptionsRaw(lines: List<Pair<Rect, String>>, from: Int, to: Int): List<AnsOpt> {
         val seen = HashSet<Char>()
         val out = ArrayList<AnsOpt>()
+        // pernyataan a, b, c di soal lalu pilihan A-E di bawahnya: urutan yang dipakai adalah yang TERAKHIR dimulai dari A
+        fun restartIf(ch: Char) {
+            if (ch == 'A' && out.size >= 2) {
+                out.clear()
+                seen.clear()
+            }
+        }
         for (i in from until minOf(to, lines.size)) {
             val l = lines[i]
             val m = ANS_OPT_RE.find(l.second)
             if (m != null && m.groupValues[2].isNotBlank()) {
                 val ch = m.groupValues[1].uppercase()[0]
+                restartIf(ch)
                 if (!seen.add(ch)) continue
                 out.add(AnsOpt(ch, i, m.groupValues[2].trim()))
                 continue
@@ -2647,6 +2681,7 @@ class FloatService : Service() {
             // huruf pilihan di lingkaran sendiri ("A"), isi pilihan di baris lain di sebelah kanannya (mis. soal CBT)
             val lone = ANS_LONE_RE.find(l.second) ?: continue
             val ch = lone.groupValues[1][0]
+            restartIf(ch)
             if (ch in seen) continue
             val lr = l.first
             val body: IndexedValue<Pair<Rect, String>>? = lines.withIndex().firstOrNull { (j, x) ->
@@ -2716,7 +2751,7 @@ class FloatService : Service() {
             for (r in reps) {
                 val no = r.no.toIntOrNull() ?: continue
                 // balasan "tidak terbaca" bukan jawaban: jangan tampilkan labelnya
-                if (ANS_BAD_RE.containsMatchIn(r.text)) continue
+                if (ANS_BAD_RE.containsMatchIn(r.text) && ansLetters(r.text).first.isEmpty() && r.kind != 'P') continue
                 val q = qs.firstOrNull { it.no == no }
                 val letters = ansLetters(r.text).first
                 val ok = q != null && letters.isNotEmpty() && q.opts.size >= 2 && !(letters.size >= 3 && letters.size >= q.opts.size)
@@ -2883,7 +2918,10 @@ class FloatService : Service() {
                 ansRenderMulti(numbered, src.lines, src.w, src.h, true)
             } else {
                 val rep = reps.last()
-                if (ANS_BAD_RE.containsMatchIn(rep.text)) {
+                // balasan yang memuat huruf jawaban atau pasangan adalah jawaban sah, meski ada kata "tidak lengkap" di keterangannya
+                val validAns = rep.kind == 'P' || (rep.kind == 'J' && ansLetters(rep.text).first.isNotEmpty())
+                if (!validAns && ANS_BAD_RE.containsMatchIn(rep.text)) {
+                    Diag.add(c, "Answer: balasan ditolak (${rep.kind}): ${rep.text.take(120)}")
                     ansRecord(src, emptyList(), false)
                     val why = ansBadReason(rep.text)
                     ansFinish(why)
