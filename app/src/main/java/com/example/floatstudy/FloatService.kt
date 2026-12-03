@@ -4968,8 +4968,7 @@ class FloatService : Service() {
         val msg = note("")
 
         // ---- penampil gambar ----
-        val img = ImageView(c).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+        val img = ZoomImageView(c).apply {
             setBackgroundColor(Color.BLACK)
         }
         var cur = 0
@@ -4980,7 +4979,7 @@ class FloatService : Service() {
             img.setImageBitmap(galThumb(id))
             galPool.execute {
                 val b = galFull(id)
-                ui.post { if (b != null && ids.getOrNull(cur) == id) img.setImageBitmap(b) }
+                ui.post { if (b != null && ids.getOrNull(cur) == id) img.swapKeep(b) }
             }
         }
         viewPane.addView(img, lay(MATCH, 0, 1f, 2))
@@ -4988,17 +4987,6 @@ class FloatService : Service() {
             row(
                 btn("‹") { showImg(cur - 1) },
                 btn("›") { showImg(cur + 1) },
-                btn("Salin teks") {
-                    val d = img.drawable as? android.graphics.drawable.BitmapDrawable
-                    val b = d?.bitmap
-                    if (b == null) toast("Gambar belum siap")
-                    else Ocr.read(b) { r ->
-                        ui.post {
-                            r.onSuccess { t -> if (t.isBlank()) toast("Tidak ada teks terbaca") else copyText(t) }
-                            r.onFailure { toast("Gagal membaca teks") }
-                        }
-                    }
-                },
                 btn("Tutup", true) {
                     viewPane.visibility = View.GONE
                     listPane.visibility = View.VISIBLE
@@ -5938,6 +5926,127 @@ class EdgeLayout(ctx: android.content.Context) : LinearLayout(ctx) {
                 mask = 0
             }
         }
+        return true
+    }
+}
+
+
+/** Penampil gambar galeri: cubit dua jari untuk zoom, geser satu jari saat diperbesar, ketuk dua kali untuk zoom atau kembali. */
+private class ZoomImageView(ctx: android.content.Context) : ImageView(ctx) {
+    private val m = android.graphics.Matrix()
+    private val vals = FloatArray(9)
+    private var minS = 1f
+
+    private fun cur(): Float {
+        m.getValues(vals)
+        return vals[android.graphics.Matrix.MSCALE_X]
+    }
+
+    private fun zoomed() = cur() > minS * 1.01f
+
+    private val sd = android.view.ScaleGestureDetector(ctx, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(d: android.view.ScaleGestureDetector): Boolean {
+            val c0 = cur()
+            if (c0 <= 0f) return false
+            val f = (c0 * d.scaleFactor).coerceIn(minS, minS * 6f) / c0
+            m.postScale(f, f, d.focusX, d.focusY)
+            clamp()
+            imageMatrix = m
+            return true
+        }
+    })
+
+    private val gd = android.view.GestureDetector(ctx, object : android.view.GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: android.view.MotionEvent) = true
+
+        override fun onDoubleTap(e: android.view.MotionEvent): Boolean {
+            if (zoomed()) {
+                fit()
+            } else {
+                val f = minS * 2.5f / cur()
+                m.postScale(f, f, e.x, e.y)
+                clamp()
+                imageMatrix = m
+            }
+            return true
+        }
+
+        override fun onScroll(e1: android.view.MotionEvent?, e2: android.view.MotionEvent, dx: Float, dy: Float): Boolean {
+            if (sd.isInProgress || !zoomed()) return false
+            m.postTranslate(-dx, -dy)
+            clamp()
+            imageMatrix = m
+            return true
+        }
+    })
+
+    init {
+        scaleType = ScaleType.MATRIX
+    }
+
+    private fun fit() {
+        val d = drawable ?: return
+        if (width == 0 || height == 0) return
+        val dw = d.intrinsicWidth.toFloat()
+        val dh = d.intrinsicHeight.toFloat()
+        if (dw <= 0f || dh <= 0f) return
+        val s = minOf(width / dw, height / dh)
+        m.reset()
+        m.postScale(s, s)
+        m.postTranslate((width - dw * s) / 2f, (height - dh * s) / 2f)
+        minS = s
+        imageMatrix = m
+    }
+
+    private fun clamp() {
+        val d = drawable ?: return
+        val r = android.graphics.RectF(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+        m.mapRect(r)
+        var dx = 0f
+        var dy = 0f
+        if (r.width() <= width) dx = (width - r.width()) / 2f - r.left
+        else if (r.left > 0f) dx = -r.left
+        else if (r.right < width) dx = width - r.right
+        if (r.height() <= height) dy = (height - r.height()) / 2f - r.top
+        else if (r.top > 0f) dy = -r.top
+        else if (r.bottom < height) dy = height - r.bottom
+        m.postTranslate(dx, dy)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        super.onSizeChanged(w, h, ow, oh)
+        fit()
+    }
+
+    /** Gambar baru: tampil pas layar dan zoom dikembalikan. */
+    override fun setImageBitmap(bm: android.graphics.Bitmap?) {
+        super.setImageBitmap(bm)
+        fit()
+    }
+
+    /** Ganti ke versi resolusi tinggi gambar yang sama: zoom dan posisi yang sedang dipakai dipertahankan. */
+    fun swapKeep(bm: android.graphics.Bitmap) {
+        val old = drawable
+        val keep = old != null && zoomed() && old.intrinsicWidth > 0 && old.intrinsicHeight > 0
+        val ow = old?.intrinsicWidth ?: 0
+        val oh = old?.intrinsicHeight ?: 0
+        super.setImageBitmap(bm)
+        if (keep && bm.width > 0 && bm.height > 0) {
+            m.preScale(ow.toFloat() / bm.width, oh.toFloat() / bm.height)
+            minS = minOf(width / bm.width.toFloat(), height / bm.height.toFloat())
+            clamp()
+            imageMatrix = m
+        } else {
+            fit()
+        }
+    }
+
+    override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+        if (drawable == null) return false
+        sd.onTouchEvent(e)
+        gd.onTouchEvent(e)
+        // saat diperbesar atau dicubit, sentuhan tidak boleh dicuri induknya (mis. daftar yang bisa digulir)
+        parent?.requestDisallowInterceptTouchEvent(zoomed() || e.pointerCount > 1)
         return true
     }
 }
